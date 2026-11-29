@@ -55,7 +55,12 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Generate native project
-        run: npx expo prebuild --platform ios --clean
+        run: |
+          npx expo prebuild --platform ios --clean
+          # The Xcode project is named after the app's display name; detect it instead of hardcoding.
+          workspace=$(ls -d ios/*.xcworkspace | head -n 1)
+          echo "IOS_WORKSPACE=$workspace" >> "$GITHUB_ENV"
+          echo "IOS_SCHEME=$(basename "$workspace" .xcworkspace)" >> "$GITHUB_ENV"
 
       - name: Write App Store Connect API key
         env:
@@ -68,11 +73,11 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild archive \
-            -workspace ios/Notes.xcworkspace \
-            -scheme Notes \
+            -workspace "$IOS_WORKSPACE" \
+            -scheme "$IOS_SCHEME" \
             -configuration Release \
             -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/Notes.xcarchive" \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/asc_key.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
@@ -97,7 +102,7 @@ jobs:
           </plist>
           PLIST
           xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/Notes.xcarchive" \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
             -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates \

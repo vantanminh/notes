@@ -103,7 +103,7 @@ Cần cấu hình trong GitHub → Settings → Secrets and variables → Action
 | Variable (tuỳ chọn) | `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` | Bật Google Sign-In |
 | Variable (tuỳ chọn) | `IOS_EXPORT_COMPLIANCE_CODE` | Chỉ khi App Store Connect bắt nộp và đã duyệt tài liệu mã hoá (vd. phát hành ở Pháp). Không đặt = khai mã hoá thuộc diện miễn trừ (thuật toán chuẩn, sản phẩm đại trà) |
 
-Trước lần chạy đầu: tạo app trên App Store Connect với bundle id `com.dymini.notes` (tên "Dymini Notes").
+Trước lần chạy đầu: tạo app trên App Store Connect với bundle id `com.dymini.notes` (tên "Dymini Notes"). Tên hiển thị dưới icon cũng là "Dymini Notes" vì Apple không cho dùng "Notes" (trùng app hệ thống, ITMS-90129).
 
 ## Google Sign-In
 
