@@ -1,2 +1,9 @@
 node_modules
 .DS_Store
+
+# Local signing keys / credentials (never commit)
+env/
+*.p8
+*.p12
+*.mobileprovision
+*.pem
