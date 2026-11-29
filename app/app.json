@@ -13,9 +13,6 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.dymini.notes",
-      "config": {
-        "usesNonExemptEncryption": true
-      },
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Notes cần truy cập ảnh để bạn chèn ảnh vào ghi chú.",
         "NSCameraUsageDescription": "Notes cần camera để bạn chụp ảnh vào ghi chú."
@@ -41,12 +38,6 @@
         {
           "photosPermission": "Notes cần truy cập ảnh để bạn chèn ảnh vào ghi chú.",
           "cameraPermission": "Notes cần camera để bạn chụp ảnh vào ghi chú."
-        }
-      ],
-      [
-        "@react-native-google-signin/google-signin",
-        {
-          "iosUrlScheme": "com.googleusercontent.apps.YOUR_IOS_CLIENT_ID"
         }
       ],
       [

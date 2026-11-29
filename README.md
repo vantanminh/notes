@@ -101,7 +101,7 @@ Cần cấu hình trong GitHub → Settings → Secrets and variables → Action
 | Secret | `ASC_KEY_P8` | Nội dung file `AuthKey_XXXX.p8` |
 | Variable | `APPLE_TEAM_ID` | Team ID 10 ký tự |
 | Variable (tuỳ chọn) | `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` | Bật Google Sign-In |
-| Variable (tuỳ chọn) | `IOS_EXPORT_COMPLIANCE_CODE` | Mã Apple cấp sau khi duyệt khai báo mã hoá, để khỏi trả lời mỗi build |
+| Variable (tuỳ chọn) | `IOS_EXPORT_COMPLIANCE_CODE` | Chỉ khi App Store Connect bắt nộp và đã duyệt tài liệu mã hoá (vd. phát hành ở Pháp). Không đặt = khai mã hoá thuộc diện miễn trừ (thuật toán chuẩn, sản phẩm đại trà) |
 
 Trước lần chạy đầu: tạo app trên App Store Connect với bundle id `com.dymini.notes` (tên "Dymini Notes").
 
