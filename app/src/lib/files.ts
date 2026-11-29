@@ -27,7 +27,7 @@ export class FileTooLargeError extends Error {}
 async function store(bytes: Uint8Array, meta: Omit<FileRef, 'id' | 'size'>): Promise<FileRef> {
   if (bytes.length > MAX_FILE_BYTES) throw new FileTooLargeError();
   const id = newId();
-  localFile(id).write(bytes);
+  await localFile(id).write(bytes);
   FileJobs.add(id, 'upload');
   return { id, size: bytes.length, ...meta };
 }
@@ -63,7 +63,7 @@ export async function ensureLocal(id: string): Promise<File> {
   if (tmp.exists) tmp.delete();
   await File.downloadFileAsync(fileUrl(id), tmp, { headers: authHeaders() });
   try {
-    local.write(open(getMasterKey(), await tmp.bytes(), aad(id)));
+    await local.write(open(getMasterKey(), await tmp.bytes(), aad(id)));
   } finally {
     tmp.delete();
   }
@@ -100,13 +100,19 @@ export async function runFileJobs(): Promise<boolean> {
           continue;
         }
         const tmp = new File(tmpDir(), `${job.id}.up`);
-        tmp.write(seal(getMasterKey(), await src.bytes(), aad(job.id)));
         try {
-          const res = await tmp.upload(fileUrl(job.id), { httpMethod: 'PUT', headers: authHeaders(), mimeType: 'application/octet-stream' });
+          await tmp.write(seal(getMasterKey(), await src.bytes(), aad(job.id)));
+          // Expo's iOS background session can trap during app delegate subscriber lookup.
+          const res = await tmp.upload(fileUrl(job.id), {
+            httpMethod: 'PUT',
+            headers: authHeaders(),
+            mimeType: 'application/octet-stream',
+            sessionType: 'foreground',
+          });
           if (res.status === 413) throw new Error('quota');
           if (res.status < 200 || res.status >= 300) throw new Error(String(res.status));
         } finally {
-          tmp.delete();
+          if (tmp.exists) tmp.delete();
         }
       }
       FileJobs.done(job.id);
