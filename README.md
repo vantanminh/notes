@@ -11,6 +11,7 @@ server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Se
 ## Web
 
 - Xem, tạo và sửa ghi chú, định dạng văn bản, dùng checklist, thêm ảnh và tệp đính kèm. Có thể chỉnh sửa ghi chú có mật khẩu sau khi mở khoá.
+- Thư mục đồng bộ giữa web và iPhone. Bạn có thể tạo, đổi tên, xóa thư mục và chuyển ghi chú giữa các thư mục. Khi xóa thư mục, ghi chú chuyển về **Chưa phân loại**.
 - Web và iPhone mở ghi chú ở chế độ đọc. Khi chạm nội dung hoặc bấm Chỉnh sửa, ứng dụng xin quyền chỉnh sửa riêng cho ghi chú đó. Chỉnh sửa ghi chú đã đồng bộ cần kết nối mạng.
 - Nếu thiết bị khác đang chỉnh sửa, bạn có thể gửi yêu cầu thoát. Phiên đang sửa sẽ thấy yêu cầu và có thể bấm Xong để lưu và nhường quyền. Quyền tự hết hạn sau 60 giây nếu thiết bị ngừng gia hạn.
 - Đăng nhập: **Dùng điện thoại** (web hiện mã `XXXX-XXXX`, iPhone vào Cài đặt → Đăng nhập trên web để nhập và xác nhận, kiểu YouTube trên TV) hoặc **email + mã 6 số**.
@@ -26,6 +27,7 @@ server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Se
 ## Mã hoá đầu cuối
 
 - Khoá chính (MK) 256-bit ngẫu nhiên, sinh trên thiết bị, lưu trong iOS Keychain (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`).
+- Tên thư mục và danh sách ghi chú trong từng thư mục được mã hóa bằng MK trước khi đồng bộ.
 - Ghi chú (JSON: markdown + danh sách tệp) và từng tệp đính kèm mã hoá bằng XChaCha20-Poly1305 với MK; AAD gắn với id để không thể tráo đổi bản mã.
 - PIN → `scrypt(N=2^14, r=8)` → `authKey` (chứng minh PIN với server) + `pinKey` (chỉ ở thiết bị).
 - MK được bọc bằng `HKDF(pinKey ‖ serverShare)`. `serverShare = HMAC(KEY_PEPPER, userId)` chỉ được trả khi `authKey` đúng; server chỉ lưu `HMAC(KEY_PEPPER, authKey)`.

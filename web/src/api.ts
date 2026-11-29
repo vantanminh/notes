@@ -1,3 +1,5 @@
+import { FolderError, folderErrorMessages } from '@shared/folders';
+import type { FolderReply, FolderSnapshot } from '@shared/folders';
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -65,6 +67,10 @@ export const Api = {
     json<{ status: 'pending' | 'expired' } | { status: 'approved'; token: string; email: string }>('POST', '/auth/device/poll', { deviceCode }),
   keyStatus: () => json<{ hasKey: true; salt: string; lockedUntil: number } | { hasKey: false }>('GET', '/keys'),
   unlockKey: (authKey: string) => json<{ wrappedKey: string; serverShare: string }>('POST', '/keys/unlock', { authKey }),
+  pullFolders: (known?: FolderSnapshot) =>
+    json<FolderReply>('GET', known ? `/folders?since=${known.version}&vault=${encodeURIComponent(known.vault)}` : '/folders'),
+  pushFolders: (known: FolderSnapshot, data: string) =>
+    json<{ version: number }>('PUT', '/folders', { vault: known.vault, base: known.version, data }),
   pull: (since: number) => json<{ cursor: number; changes: Change[]; more: boolean; reset?: boolean }>('GET', `/sync?since=${since}`),
   push: (changes: { id: string; base: number; data: string; holder: string }[]) =>
     json<PushResult>('POST', '/sync', { changes }, { headers: { 'x-note-edit-leases': '1' } }),
@@ -83,6 +89,9 @@ const messages: Record<string, string> = {
   quota_exceeded: 'Đã hết dung lượng lưu trữ.',
   file_too_large: 'Tệp quá lớn (tối đa 50 MB).',
   note_too_large: 'Nội dung ghi chú quá lớn để đồng bộ.',
+  folders_too_large: 'Danh sách thư mục đã quá lớn để đồng bộ.',
+  folder_conflict: 'Thư mục vừa thay đổi trên thiết bị khác. Hãy thử lại.',
+  folder_vault_changed: folderErrorMessages.folder_vault_changed,
   network: 'Không có kết nối mạng.',
   invalid_email: 'Email không hợp lệ.',
   too_soon: 'Vui lòng đợi một chút trước khi gửi lại mã.',
@@ -94,4 +103,4 @@ const messages: Record<string, string> = {
   code_expired: 'Mã đã hết hạn. Hãy gửi lại mã mới.',
   wrong_pin: 'Mã bảo mật không đúng.',
 };
-export const errorMessage = (e: unknown) => (e instanceof ApiError && messages[e.code]) || 'Đã có lỗi xảy ra. Thử lại nhé.';
+export const errorMessage = (e: unknown) => (e instanceof FolderError && folderErrorMessages[e.code]) || (e instanceof ApiError && messages[e.code]) || 'Đã có lỗi xảy ra. Thử lại nhé.';

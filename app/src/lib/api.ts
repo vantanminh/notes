@@ -1,3 +1,4 @@
+import type { FolderReply, FolderSnapshot } from './folderStore';
 import { API_URL } from './config';
 
 export class ApiError extends Error {
@@ -57,6 +58,10 @@ export const Api = {
   setupKey: (b: { salt: string; authKey: string; wrappedKey: string }) => api<{ ok: true }>('POST', '/keys/setup', b),
   unlockKey: (authKey: string) => api<{ wrappedKey: string; serverShare: string }>('POST', '/keys/unlock', { authKey }),
   resetKey: () => api<{ ok: true }>('POST', '/keys/reset', { confirm: 'DELETE' }),
+  pullFolders: (known?: FolderSnapshot) =>
+    api<FolderReply>('GET', known ? `/folders?since=${known.version}&vault=${encodeURIComponent(known.vault)}` : '/folders'),
+  pushFolders: (known: FolderSnapshot, data: string) =>
+    api<{ version: number }>('PUT', '/folders', { vault: known.vault, base: known.version, data }),
   pull: (since: number) => api<{ cursor: number; changes: Change[]; more: boolean; reset?: boolean }>('GET', `/sync?since=${since}`),
   push: (changes: { id: string; base: number; deleted?: boolean; data?: string; holder?: string }[]) =>
     api<PushResult>('POST', '/sync', { changes }, { 'x-note-edit-leases': '1' }),

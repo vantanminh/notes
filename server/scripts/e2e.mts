@@ -75,6 +75,21 @@ assert(next.s === 200 && next.j.change.version === 2 && next.j.change.data === u
 const p3 = await req('POST', '/sync', { changes: [{ id, base: 2, holder: b, deleted: true }] });
 assert(p3.j.accepted[0].version === 3, 'delete tombstone with a lease');
 await lease('release', b);
+// Folder metadata is encrypted independently from note content and old sync callers.
+const emptyFolders = await req('GET', '/folders');
+assert(emptyFolders.s === 200 && emptyFolders.j.version === 0 && emptyFolders.j.data === null, 'empty folder index');
+const aad = `folders:v1:${bundle.salt}`;
+const names = ['Việc riêng', 'Dự án'];
+const attempts = await Promise.all(names.map((name) => req('PUT', '/folders', {
+  vault: bundle.salt, base: 0, data: C.sealJSON(mk, { folders: [{ id: 'folder_1', name }], assignments: {} }, aad),
+})));
+assert(attempts.map((r) => r.s).sort().join(',') === '200,409', 'folder write compare-and-swap is atomic');
+assert(attempts.find((r) => r.s === 409)?.j.error === 'folder_conflict', 'folder conflict can be retried');
+const folderRow = await req('GET', '/folders');
+assert(folderRow.j.version === 1 && names.includes(C.openJSON<any>(mk, folderRow.j.data, aad).folders[0].name), 'folder metadata decrypts');
+assert((await req('GET', `/folders?since=1&vault=${bundle.salt}`)).j.unchanged, 'idle folders request skips ciphertext');
+assert((await req('PUT', '/folders', { vault: 'wrong_vault', base: 1, data: 'stale' })).j.error === 'folder_vault_changed', 'folder write rejects a previous vault');
+assert((await req('PUT', '/folders', { vault: bundle.salt, base: 1, data: 'x'.repeat(512 * 1024 + 1) })).s === 413, 'folder record has a size cap');
 // files
 const enc = C.seal(mk, new Uint8Array(1000).fill(7), 'file:f1');
 const fid = 'file_' + Math.random().toString(36).slice(2, 12);
@@ -86,6 +101,10 @@ await req('DELETE', '/files/' + fid); assert((await req('GET', '/me')).j.storage
 const tok = token; token = 'v1.x.9999999999.abc'; assert((await req('GET', '/me')).s === 401, 'bad token'); token = tok;
 assert((await req('POST', '/keys/reset', { confirm: 'DELETE' })).s === 200, 'reset');
 assert((await req('GET', '/keys')).j.hasKey === false, 'reset clears key');
+assert((await req('GET', '/folders')).j.error === 'folder_vault_changed', 'reset clears the folder index');
+const replacement = await C.createKeyBundle('123456', (await req('GET', '/keys')).j.serverShare);
+assert((await req('POST', '/keys/setup', { salt: replacement.salt, authKey: replacement.authKey, wrappedKey: replacement.wrappedKey })).s === 200, 'new key after reset');
+assert((await req('GET', '/folders')).j.version === 0, 'new vault starts without folders');
 // device (TV-style) login for the web reader
 const html = await fetch(B + '/').then((r) => r.text());
 assert(html.includes('<div id="app">'), 'web app served at /');

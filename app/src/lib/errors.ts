@@ -1,6 +1,10 @@
+import { FolderError, folderErrorMessages } from './folderStore';
 import { ApiError } from './api';
 
 const messages: Record<string, string> = {
+  folders_too_large: 'Danh sách thư mục đã quá lớn để đồng bộ.',
+  folder_conflict: 'Thư mục vừa thay đổi trên thiết bị khác. Hãy thử lại.',
+  folder_vault_changed: folderErrorMessages.folder_vault_changed,
   network: 'Không có kết nối mạng. Thử lại nhé.',
   invalid_email: 'Email không hợp lệ.',
   too_soon: 'Vui lòng đợi một chút trước khi gửi lại mã.',
@@ -21,6 +25,7 @@ const messages: Record<string, string> = {
 };
 
 export function errorMessage(e: unknown) {
+  if (e instanceof FolderError) return folderErrorMessages[e.code];
   if (e instanceof ApiError) return messages[e.code] ?? 'Đã có lỗi xảy ra. Thử lại nhé.';
   return 'Đã có lỗi xảy ra. Thử lại nhé.';
 }

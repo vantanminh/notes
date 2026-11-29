@@ -1,7 +1,7 @@
 import { Alert } from 'react-native';
 
-/** Secure text prompt (iOS). Resolves null when cancelled. */
-export const promptText = (title: string, message?: string) =>
+/** Text prompt (iOS). Resolves null when cancelled. */
+export const promptText = (title: string, message?: string, defaultValue?: string, type: 'secure-text' | 'plain-text' = 'secure-text') =>
   new Promise<string | null>((resolve) =>
     Alert.prompt(
       title,
@@ -10,6 +10,7 @@ export const promptText = (title: string, message?: string) =>
         { text: 'Huỷ', style: 'cancel', onPress: () => resolve(null) },
         { text: 'OK', onPress: (v?: string) => resolve(v ?? '') },
       ],
-      'secure-text',
+      type,
+      defaultValue,
     ),
   );

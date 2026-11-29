@@ -1,0 +1,5 @@
+CREATE TABLE note_folders (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  data TEXT NOT NULL
+) WITHOUT ROWID;

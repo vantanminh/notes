@@ -326,6 +326,7 @@ api.post('/keys/reset', async (c) => {
     cursor = list.truncated ? list.cursor : undefined;
   } while (cursor);
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM note_folders WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM note_edit_leases WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM notes WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM files WHERE user_id = ?').bind(userId),
@@ -334,6 +335,45 @@ api.post('/keys/reset', async (c) => {
     ).bind(userId),
   ]);
   return c.json({ ok: true });
+});
+
+// ---------- Encrypted folder index ----------
+
+const MAX_FOLDER_BYTES = 512 * 1024;
+
+api.get('/folders', async (c) => {
+  const userId = c.get('userId');
+  const since = Number(c.req.query('since') ?? -1);
+  const vault = c.req.query('vault') ?? '';
+  const row = await c.env.DB.prepare(
+    `SELECT users.key_salt AS vault, COALESCE(note_folders.version, 0) AS version,
+            CASE WHEN users.key_salt = ?2 AND COALESCE(note_folders.version, 0) = ?3 THEN NULL ELSE note_folders.data END AS data
+     FROM users LEFT JOIN note_folders ON users.id = note_folders.user_id WHERE users.id = ?1`,
+  ).bind(userId, vault, Number.isSafeInteger(since) ? since : -1).first<{ vault: string | null; version: number; data: string | null }>();
+  if (!row?.vault) return fail(409, 'folder_vault_changed');
+  if (row.vault === vault && row.version === since) return c.json({ unchanged: true as const });
+  return c.json({ vault: row.vault, version: row.version, data: row.data });
+});
+
+api.put('/folders', async (c) => {
+  const userId = c.get('userId');
+  const { vault, base, data } = await body<{ vault?: string; base?: number; data?: string }>(c);
+  if (typeof vault !== 'string' || !vault || vault.length > 64 || typeof base !== 'number' || !Number.isSafeInteger(base) || base < 0 ||
+      typeof data !== 'string' || !data.length) return fail(400, 'invalid');
+  if (data.length > MAX_FOLDER_BYTES) return fail(413, 'folders_too_large');
+  const db = c.env.DB;
+  const saved = await db.prepare(
+    `INSERT INTO note_folders (user_id, version, data)
+     SELECT ?1, ?3 + 1, ?4
+     WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1 AND key_salt = ?2)
+       AND (?3 = 0 OR EXISTS (SELECT 1 FROM note_folders WHERE user_id = ?1))
+     ON CONFLICT (user_id) DO UPDATE SET version = excluded.version, data = excluded.data
+     WHERE note_folders.version = ?3
+     RETURNING version`,
+  ).bind(userId, vault, base, data).first<{ version: number }>();
+  if (saved) return c.json(saved);
+  const current = await db.prepare('SELECT key_salt FROM users WHERE id = ?').bind(userId).first<{ key_salt: string | null }>();
+  return fail(409, current?.key_salt === vault ? 'folder_conflict' : 'folder_vault_changed');
 });
 
 // ---------- Sync ----------

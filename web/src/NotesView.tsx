@@ -1,10 +1,13 @@
-import { lazy, Suspense } from 'preact/compat';
+import { FolderError, noteFolder, sortedFolders, UNFILED } from '@shared/folders';
+import { lazy, Suspense, useSyncExternalStore } from 'preact/compat';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { errorMessage } from './api';
+import { FolderPicker, MoveNote } from './FolderPicker';
 import { Icon } from './icons';
 import { useNoteEditing } from './useNoteEditing';
 import { renderMarkdown, summarize } from './render';
-import { allNotes, fileUrl, matchesLock, newId, openLocked, readLocked, refresh, type FileRef, type Note, type NoteKey } from './vault';
+import { allNotes, fileUrl, folders, getNote, matchesLock, newId, openLocked, readLocked, refresh, type FileRef, type Note, type NoteKey } from './vault';
 
 const NoteEditor = lazy(() => import('./NoteEditor').then((module) => ({ default: module.NoteEditor })));
 const POLL_MS = 30000;
@@ -22,12 +25,34 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   const [notes, setNotes] = useState<Note[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const folderIndex = useSyncExternalStore(folders.subscribe, folders.snapshot);
+  const [filter, setFilter] = useState('');
+  const [folderError, setFolderError] = useState('');
+  const scope = filter === UNFILED || folderIndex.folders.some((folder) => folder.id === filter) ? filter : '';
+  const options = useMemo(() => sortedFolders(folderIndex), [folderIndex]);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<Note | null>(null);
   const leave = useRef<(() => Promise<boolean>) | null>(null);
   const leaving = useRef(false);
-  const updateNotes = () => setNotes(allNotes());
+  const placements = useRef(new Map<string, string>());
+  const placing = useRef(new Set<string>());
+  const placeNewNotes = () => {
+    for (const [id, folder] of placements.current) {
+      if (!getNote(id) || placing.current.has(id)) continue;
+      placing.current.add(id);
+      void folders.move(id, folder, true).then(() => {
+        placements.current.delete(id);
+      }).catch((e) => {
+        if (e instanceof FolderError && e.code === 'folder_missing') placements.current.delete(id);
+        setFolderError(errorMessage(e));
+      }).finally(() => placing.current.delete(id));
+    }
+  };
+  const updateNotes = () => {
+    setNotes(allNotes());
+    placeNewNotes();
+  };
 
   const afterLeave = async (action: () => void) => {
     if (leaving.current) return;
@@ -41,6 +66,7 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   const select = (id: string | null) => {
     if (id === selected) return;
     void afterLeave(() => {
+      if (draft && !getNote(draft.id)) placements.current.delete(draft.id);
       setDraft(null);
       setSelected(id);
     });
@@ -48,17 +74,34 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   const create = () => void afterLeave(() => {
     const now = Date.now();
     const note = { id: newId(), body: '', files: [], pinned: false, createdAt: now, updatedAt: now };
+    if (draft && !getNote(draft.id)) placements.current.delete(draft.id);
+    if (scope && scope !== UNFILED) placements.current.set(note.id, scope);
     setDraft(note);
     setSelected(note.id);
   });
+
+  const selectFolder = (folder: string) => {
+    if (folder === scope) return;
+    void afterLeave(() => {
+      if (draft && !getNote(draft.id)) placements.current.delete(draft.id);
+      setFilter(folder);
+      setSelected(null);
+      setDraft(null);
+    });
+  };
 
   useEffect(() => {
     let alive = true;
     let first = true;
     const load = async () => {
+      void folders.refresh().then(() => {
+        if (!alive) return;
+        setFolderError('');
+        placeNewNotes();
+      }, (e) => { if (alive) setFolderError(errorMessage(e)); });
       try {
         const changed = await refresh();
-        if (alive && (changed || first)) setNotes(allNotes());
+        if (alive && (changed || first)) updateNotes();
         first = false;
         alive && setError('');
       } catch (e) {
@@ -81,9 +124,9 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return notes;
-    return notes.filter((n) => (n.locked ? n.locked.title : n.body).toLowerCase().includes(q) || n.files.some((f) => f.name.toLowerCase().includes(q)));
-  }, [notes, query]);
+    return notes.filter((n) => (!scope || noteFolder(folderIndex, n.id) === scope) &&
+      (!q || (n.locked ? n.locked.title : n.body).toLowerCase().includes(q) || n.files.some((f) => f.name.toLowerCase().includes(q))));
+  }, [notes, query, folderIndex, scope]);
   const current = notes.find((n) => n.id === selected) ?? draft;
 
   return (
@@ -100,6 +143,8 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
             </button>
           </div>
         </header>
+        <FolderPicker items={options} selected={scope} onSelect={selectFolder} />
+        {folderError && <p class="error small pad" role="alert">{folderError}</p>}
         <div class="search">
           <Icon name="search" size={16} />
           <input placeholder="Tìm kiếm" value={query} onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
@@ -107,7 +152,7 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
         {error && <p class="error small pad">{error}</p>}
         <ul class="list">
           {loading && <li class="muted pad">Đang tải…</li>}
-          {!loading && !shown.length && <li class="muted pad">{query ? 'Không tìm thấy ghi chú' : 'Chưa có ghi chú nào'}</li>}
+          {!loading && !shown.length && <li class="muted pad">{query ? 'Không tìm thấy ghi chú' : scope ? 'Thư mục này chưa có ghi chú' : 'Chưa có ghi chú nào'}</li>}
           {shown.map((n) => (
             <li key={n.id}>
               <button class={`item${n.id === selected ? ' on' : ''}`} onClick={() => select(n.id)}>
@@ -127,7 +172,13 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
       </aside>
       <section class="pane">
         {current ? (
-          <NotePane key={current.id} note={current} isNew={draft?.id === current.id} onBack={() => select(null)} onSaved={updateNotes} leave={leave} />
+          <NotePane key={current.id} note={current} isNew={draft?.id === current.id} onBack={() => select(null)} onSaved={updateNotes} leave={leave}
+            folderControl={getNote(current.id) && options.length > 0 && (
+              <MoveNote key={current.id} options={options} value={noteFolder(folderIndex, current.id)} onMove={async (destination) => {
+                placements.current.delete(current.id);
+                await folders.move(current.id, destination);
+              }} />
+            )} />
         ) : (
           <div class="empty muted">Chọn một ghi chú để đọc</div>
         )}
@@ -136,12 +187,13 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   );
 }
 
-function NotePane({ note, isNew, onBack, onSaved, leave }: {
+function NotePane({ note, isNew, onBack, onSaved, leave, folderControl }: {
   note: Note;
   isNew: boolean;
   onBack: () => void;
   onSaved: () => void;
   leave: { current: (() => Promise<boolean>) | null };
+  folderControl?: ComponentChildren;
 }) {
   const [key, setKey] = useState<NoteKey | null>(null);
   const edit = useNoteEditing(note, isNew, key, onSaved, leave);
@@ -176,6 +228,7 @@ function NotePane({ note, isNew, onBack, onSaved, leave }: {
         {edit.phase === 'starting' && <span class="small muted" role="status">Đang mở trình chỉnh sửa…</span>}
         {edit.phase === 'finishing' && <span class="small muted" role="status">Đang lưu…</span>}
       </header>
+      {folderControl}
       {edit.blocked && (
         <div class="edit-notice" role="status">
           <span>{edit.requested ? 'Đã gửi yêu cầu. Hãy thử lại sau khi thiết bị kia thoát ghi chú.' : 'Ghi chú đang được chỉnh sửa ở thiết bị khác. Thiết bị đó cần thoát ghi chú trước.'}</span>

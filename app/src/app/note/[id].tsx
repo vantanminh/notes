@@ -21,6 +21,8 @@ import { newEditHolder, registerEdit, releaseEdit, RENEW_EDIT_MS } from '@/lib/e
 import { errorMessage } from '@/lib/errors';
 import { notesChanged } from '@/lib/events';
 import { dataUri, FileTooLargeError, pickDocument, pickImage, previewFile } from '@/lib/files';
+import { chooseNoteFolder, folders } from '@/lib/folders';
+import { UNFILED } from '@/lib/folderStore';
 import { formatBytes } from '@/lib/format';
 import { htmlToMd, imageIds, mdToHtml } from '@/lib/markdown';
 import { lockWithPassword, sealBody, unlockFromSession, type NoteKey } from '@/lib/noteLock';
@@ -263,6 +265,7 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
         }
         await flushEdits();
         const row = Notes.raw(note.id);
+        if (deleted.current && !row) void folders.move(note.id, UNFILED).catch(() => {});
         if (row && row.rev > row.synced_rev && !background && Date.now() < active.expiresAt) {
           Alert.alert('Chưa đồng bộ được ghi chú', 'Thay đổi đã được lưu trên iPhone. Hãy thử bấm Xong lần nữa.');
           changePhase('edit');
@@ -480,6 +483,9 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
     <View style={{ flex: 1, backgroundColor: t.bg }}>
       <Stack.Toolbar placement="right">
         {phase === 'edit' && <Stack.Toolbar.Button onPress={() => void finish()}>Xong</Stack.Toolbar.Button>}
+        {phase === 'read' && (!isNew || (Notes.raw(note.id)?.version ?? 0) > 0) && (
+          <Stack.Toolbar.Button icon="folder" onPress={() => chooseNoteFolder(note.id)}>Chuyển thư mục</Stack.Toolbar.Button>
+        )}
         {phase === 'read' && <Stack.Toolbar.Button icon="square.and.pencil" onPress={() => void start()} />}
         {phase === 'edit' && !keyboard && (
           <Stack.Toolbar.Menu icon="ellipsis.circle">

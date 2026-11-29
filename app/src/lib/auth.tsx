@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { setToken, setUnauthorizedHandler } from './api';
 import { wipeLocal } from './db';
+import { folders } from './folders';
 import { wipeFiles } from './files';
 import { setMasterKey } from './keyring';
 import { clearNoteKeys } from './noteLock';
@@ -27,6 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     stopSync();
     setToken(null);
     setMasterKey(null);
+    folders.reset();
     clearNoteKeys();
     await Secure.clear();
     wipeLocal();
@@ -46,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setEmail(session.email);
       if (!mk) return setStatus('locked');
       setMasterKey(mk);
+      try { folders.hydrate(); } catch {}
       setStatus('ready');
       startSync();
     })();

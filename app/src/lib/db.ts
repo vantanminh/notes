@@ -47,6 +47,14 @@ db.execSync(`
   );
   CREATE INDEX IF NOT EXISTS notes_dirty ON notes (rev, synced_rev);
   CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS folder_jobs (
+    note_id TEXT PRIMARY KEY,
+    folder_id TEXT NOT NULL
+  );
+  CREATE TRIGGER IF NOT EXISTS clear_folder_job AFTER DELETE ON notes
+  BEGIN
+    DELETE FROM folder_jobs WHERE note_id = OLD.id;
+  END;
   CREATE TABLE IF NOT EXISTS file_jobs (id TEXT PRIMARY KEY NOT NULL, op TEXT NOT NULL);
 `);
 if (!db.getAllSync<{ name: string }>('PRAGMA table_info(notes)').some((c) => c.name === 'locked')) {
@@ -170,6 +178,15 @@ export const Notes = {
   },
 };
 
+export const FolderJobs = {
+  queue: (noteId: string, folderId: string) =>
+    db.runSync('INSERT OR REPLACE INTO folder_jobs (note_id, folder_id) VALUES (?, ?)', noteId, folderId),
+  ready: () => db.getAllSync<{ note_id: string; folder_id: string }>(
+    'SELECT folder_jobs.* FROM folder_jobs JOIN notes ON notes.id = folder_jobs.note_id WHERE notes.version > 0 AND notes.deleted = 0',
+  ),
+  done: (noteId: string, folderId: string) => db.runSync('DELETE FROM folder_jobs WHERE note_id = ? AND folder_id = ?', noteId, folderId),
+};
+
 export const FileJobs = {
   add: (id: string, op: 'upload' | 'delete') => db.runSync('INSERT OR REPLACE INTO file_jobs (id, op) VALUES (?, ?)', id, op),
   all: () => db.getAllSync<{ id: string; op: 'upload' | 'delete' }>('SELECT * FROM file_jobs'),
@@ -178,6 +195,6 @@ export const FileJobs = {
 };
 
 export function wipeLocal() {
-  db.execSync('DELETE FROM notes; DELETE FROM meta; DELETE FROM file_jobs;');
+  db.execSync('DELETE FROM notes; DELETE FROM meta; DELETE FROM file_jobs; DELETE FROM folder_jobs;');
   notesChanged.emit();
 }

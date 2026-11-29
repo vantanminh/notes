@@ -1,4 +1,5 @@
 import { derivePasswordKeyV1, derivePasswordKeyV2, derivePin, open, openJSON, seal, sealJSON, unwrapMasterKey } from '@shared/crypto';
+import { createFolderStore } from '@shared/folders';
 import { summarize } from './render';
 import { Api, ApiError, type Change } from './api';
 
@@ -12,6 +13,14 @@ const mk = () => {
   if (!masterKey) throw new Error('locked');
   return masterKey;
 };
+export const folders = createFolderStore({
+  pull: Api.pullFolders,
+  push: Api.pushFolders,
+  open: (data, aad) => openJSON(mk(), data, aad),
+  seal: (index, aad) => sealJSON(mk(), index, aad),
+  isConflict: (error) => error instanceof ApiError && error.code === 'folder_conflict',
+});
+
 export const isUnlocked = () => !!masterKey;
 
 export async function unlockVault(pin: string, salt: string) {
@@ -22,6 +31,7 @@ export async function unlockVault(pin: string, salt: string) {
 
 export function lockVault() {
   masterKey = null;
+  folders.reset();
   notes.clear();
   versions.clear();
   generation++;

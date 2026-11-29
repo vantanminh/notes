@@ -2,13 +2,14 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 const api = 'http://127.0.0.1:8787';
-const apiPaths = ['/auth', '/keys', '/sync', '/me', '/files', '/device'];
+const apiPaths = ['/auth', '/keys', '/sync', '/folders', '/me', '/files', '/device'];
 
 export default defineConfig({
   resolve: {
     // Crypto format is shared with the iOS app; it is imported from there so both can never drift.
     alias: {
       '@shared/crypto': fileURLToPath(new URL('../app/src/lib/crypto.ts', import.meta.url)),
+      '@shared/folders': fileURLToPath(new URL('../app/src/lib/folderStore.ts', import.meta.url)),
       '@shared/markdown': fileURLToPath(new URL('../app/src/lib/markdown.ts', import.meta.url)),
     },
     // ...but its dependencies must resolve from web/node_modules, not app/.

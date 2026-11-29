@@ -5,6 +5,7 @@ import { Meta, Notes, toPayload, type NotePayload } from './db';
 import { editHolder } from './editSession';
 import { notesChanged, syncStatusChanged } from './events';
 import { deleteLocalFiles, runFileJobs } from './files';
+import { syncFolders } from './folders';
 import { getMasterKey, hasMasterKey } from './keyring';
 
 /**
@@ -129,6 +130,7 @@ async function run() {
     await runFileJobs();
     await push();
     await pull();
+    await syncFolders().catch(() => {});
     setState({ syncing: false, error: null, lastSync: Date.now() });
   } catch (e) {
     setState({ syncing: false, error: e instanceof ApiError ? e.code : String(e) });

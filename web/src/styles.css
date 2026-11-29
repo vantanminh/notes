@@ -182,3 +182,25 @@ h3 { margin: 0; }
 .note-editor li[data-type='taskItem'] > div { min-width: 0; flex: 1; }
 .note-editor li[data-type='taskItem'] > div > p { margin: 0; }
 .note-editor li[data-checked='true'] > div > p { color: var(--muted); text-decoration: line-through; }
+
+.folder-panel { display: grid; gap: 6px; margin: 0 12px 10px; }
+.folder-row { display: flex; align-items: center; gap: 6px; }
+.folder-row select, .move-note select {
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.folder-row select { flex: 1; }
+.folder-row .note-action { flex-shrink: 0; }
+.folder-form { display: grid; gap: 7px; }
+.folder-form .input { height: 36px; min-width: 0; }
+.folder-form p { margin: 0; }
+.folder-danger { color: var(--danger); }
+.move-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.move-note select { max-width: min(210px, 72vw); }
