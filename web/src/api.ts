@@ -23,14 +23,15 @@ export const saveSession = (s: Session | null) => (s ? localStorage.setItem(TOKE
 let onUnauthorized: () => void = () => {};
 export const setUnauthorizedHandler = (fn: () => void) => (onUnauthorized = fn);
 
-async function request(method: string, path: string, body?: unknown) {
+async function request(method: string, path: string, body?: unknown, options?: RequestInit) {
   const token = loadSession()?.token;
   let res: Response;
   try {
     res = await fetch(path, {
+      ...options,
       method,
-      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...options?.headers },
+      body: body !== undefined ? JSON.stringify(body) : options?.body,
     });
   } catch {
     throw new ApiError(0, 'network');
@@ -39,8 +40,8 @@ async function request(method: string, path: string, body?: unknown) {
   return res;
 }
 
-async function json<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const res = await request(method, path, body);
+async function json<T>(method: string, path: string, body?: unknown, options?: RequestInit): Promise<T> {
+  const res = await request(method, path, body, options);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data.error ?? 'unknown', data);
   return data as T;
@@ -48,7 +49,15 @@ async function json<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export type Change = { id: string; version: number; deleted: boolean; data: string };
 
+type PushResult = { seq: number; accepted: { id: string; version: number }[]; conflicts: Change[]; blocked?: string[] };
+type EditLease = { expiresAt: number; releaseRequested: boolean };
+
 export const Api = {
+  acquireEdit: (id: string, holder: string) => json<EditLease & { change: Change | null }>('POST', `/sync/${id}/lease`, { action: 'acquire', holder }),
+  renewEdit: (id: string, holder: string) => json<EditLease>('POST', `/sync/${id}/lease`, { action: 'renew', holder }),
+  requestEditRelease: (id: string, holder: string) => json<{ requested: boolean }>('POST', `/sync/${id}/lease`, { action: 'request', holder }),
+  releaseEdit: (id: string, holder: string) => json<{ ok: true }>('POST', `/sync/${id}/lease`, { action: 'release', holder }, { keepalive: true }),
+
   startEmail: (email: string) => json<{ ok: true }>('POST', '/auth/email/start', { email }),
   verifyEmail: (email: string, code: string) => json<Session>('POST', '/auth/email/verify', { email, code }),
   deviceStart: () => json<{ deviceCode: string; userCode: string; expiresAt: number; interval: number }>('POST', '/auth/device/start'),
@@ -57,6 +66,12 @@ export const Api = {
   keyStatus: () => json<{ hasKey: true; salt: string; lockedUntil: number } | { hasKey: false }>('GET', '/keys'),
   unlockKey: (authKey: string) => json<{ wrappedKey: string; serverShare: string }>('POST', '/keys/unlock', { authKey }),
   pull: (since: number) => json<{ cursor: number; changes: Change[]; more: boolean; reset?: boolean }>('GET', `/sync?since=${since}`),
+  push: (changes: { id: string; base: number; data: string; holder: string }[]) =>
+    json<PushResult>('POST', '/sync', { changes }, { headers: { 'x-note-edit-leases': '1' } }),
+  async uploadFile(id: string, data: Uint8Array<ArrayBuffer>) {
+    const res = await request('PUT', `/files/${id}`, undefined, { body: data, headers: { 'content-type': 'application/octet-stream' } });
+    if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? 'file');
+  },
   async file(id: string): Promise<Uint8Array> {
     const res = await request('GET', `/files/${id}`);
     if (!res.ok) throw new ApiError(res.status, 'file');
@@ -65,6 +80,9 @@ export const Api = {
 };
 
 const messages: Record<string, string> = {
+  quota_exceeded: 'Đã hết dung lượng lưu trữ.',
+  file_too_large: 'Tệp quá lớn (tối đa 50 MB).',
+  note_too_large: 'Nội dung ghi chú quá lớn để đồng bộ.',
   network: 'Không có kết nối mạng.',
   invalid_email: 'Email không hợp lệ.',
   too_soon: 'Vui lòng đợi một chút trước khi gửi lại mã.',

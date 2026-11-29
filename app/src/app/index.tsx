@@ -1,12 +1,15 @@
 import { router, Stack } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { ActionSheetIOS, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Icon } from '@/components/ui';
+import { Api, ApiError } from '@/lib/api';
 import { Notes, type Note } from '@/lib/db';
+import { newEditHolder, registerEdit, releaseEdit } from '@/lib/editSession';
+import { errorMessage } from '@/lib/errors';
 import { formatDate } from '@/lib/format';
 import { useNotes, useSyncState } from '@/lib/hooks';
-import { scheduleSync, syncNow } from '@/lib/sync';
+import { applyEditSnapshot, flushEdits, syncNow } from '@/lib/sync';
 import { useTheme } from '@/lib/theme';
 
 export default function NotesList() {
@@ -26,14 +29,38 @@ export default function NotesList() {
 
   const create = () => router.push({ pathname: '/note/[id]', params: { id: Notes.create(), isNew: '1' } });
 
+  const updateNote = async (id: string, remove: boolean) => {
+    const holder = newEditHolder();
+    let acquired = false;
+    try {
+      const lease = await Api.acquireEdit(id, holder);
+      acquired = true;
+      registerEdit(id, holder);
+      if (lease.change) applyEditSnapshot(lease.change);
+      const note = Notes.get(id);
+      if (!note) return;
+      if (remove) Notes.remove(id);
+      else Notes.update(id, { pinned: !note.pinned });
+      await flushEdits();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'note_editing') {
+        Alert.alert('Ghi chú đang được chỉnh sửa', 'Hãy thoát ghi chú trên thiết bị kia trước.', [
+          { text: 'Đóng', style: 'cancel' },
+          { text: 'Yêu cầu thoát', onPress: () => void Api.requestEditRelease(id, holder)
+            .then(({ requested }) => Alert.alert(requested ? 'Đã gửi yêu cầu' : 'Phiên kia đã thoát. Hãy thử lại.'))
+            .catch((err) => Alert.alert(errorMessage(err))) },
+        ]);
+      } else Alert.alert(errorMessage(e));
+    } finally {
+      if (acquired) await releaseEdit(id, holder).catch(() => {});
+    }
+  };
+
   const actions = (n: Note) =>
     ActionSheetIOS.showActionSheetWithOptions(
       { options: [n.pinned ? 'Bỏ ghim' : 'Ghim lên đầu', 'Xoá ghi chú', 'Huỷ'], destructiveButtonIndex: 1, cancelButtonIndex: 2, title: n.title || 'Ghi chú mới' },
       (i) => {
-        if (i === 0) Notes.update(n.id, { pinned: !n.pinned });
-        else if (i === 1) Notes.remove(n.id);
-        else return;
-        scheduleSync();
+        if (i === 0 || i === 1) void updateNote(n.id, i === 1);
       },
     );
 

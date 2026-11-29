@@ -1,12 +1,11 @@
 import { AppState } from 'react-native';
 import { derivePasswordKeyV1, derivePasswordKeyV2, newSalt, openJSON, sealJSON } from './crypto';
-import { Notes, type LockBox } from './db';
+import type { LockBox } from './db';
 import { getMasterKey } from './keyring';
 import { summarize } from './markdown';
-import { scheduleSync } from './sync';
 
 /** Key material for an unlocked note; lives only in memory. */
-export type NoteKey = { key: Uint8Array; salt: string };
+export type NoteKey = { key: Uint8Array; salt: string; v?: 2 };
 
 const AAD = 'note-lock:v1';
 
@@ -21,7 +20,7 @@ export const clearNoteKeys = () => session.clear();
 const open = (nk: NoteKey, box: LockBox) => openJSON<{ body: string }>(nk.key, box.data, AAD).body;
 
 export const sealBody = (nk: NoteKey, body: string): LockBox => ({
-  v: 2,
+  v: nk.v,
   salt: nk.salt,
   data: sealJSON(nk.key, { body }, AAD),
   title: summarize(body).title,
@@ -29,7 +28,7 @@ export const sealBody = (nk: NoteKey, body: string): LockBox => ({
 
 async function newKey(password: string): Promise<NoteKey> {
   const salt = newSalt();
-  return { key: await derivePasswordKeyV2(password, salt, getMasterKey()), salt };
+  return { v: 2, key: await derivePasswordKeyV2(password, salt, getMasterKey()), salt };
 }
 
 export async function lockWithPassword(noteId: string, password: string, body: string) {
@@ -50,17 +49,11 @@ export function unlockFromSession(noteId: string, box: LockBox) {
   }
 }
 
-/** Throws if the password is wrong (AEAD authentication fails). Upgrades v1 boxes to the fast v2 format. */
+/** Reading a password-protected note never writes to the note. */
 export async function unlockWithPassword(noteId: string, password: string, box: LockBox) {
-  if (box.v === 2) {
-    const nk: NoteKey = { key: await derivePasswordKeyV2(password, box.salt, getMasterKey()), salt: box.salt };
-    const body = open(nk, box);
-    session.set(noteId, nk);
-    return { nk, body };
-  }
-  const body = open({ key: await derivePasswordKeyV1(password, box.salt), salt: box.salt }, box);
-  const nk = await newKey(password);
-  if (Notes.update(noteId, { locked: sealBody(nk, body) })) scheduleSync();
+  const key = box.v === 2 ? await derivePasswordKeyV2(password, box.salt, getMasterKey()) : await derivePasswordKeyV1(password, box.salt);
+  const nk: NoteKey = { key, salt: box.salt, v: box.v };
+  const body = open(nk, box);
   session.set(noteId, nk);
   return { nk, body };
 }

@@ -1,9 +1,12 @@
+import { lazy, Suspense } from 'preact/compat';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { errorMessage } from './api';
 import { Icon } from './icons';
+import { useNoteEditing } from './useNoteEditing';
 import { renderMarkdown, summarize } from './render';
-import { allNotes, fileUrl, openLocked, refresh, type FileRef, type Note } from './vault';
+import { allNotes, fileUrl, matchesLock, newId, openLocked, readLocked, refresh, type FileRef, type Note, type NoteKey } from './vault';
 
+const NoteEditor = lazy(() => import('./NoteEditor').then((module) => ({ default: module.NoteEditor })));
 const POLL_MS = 30000;
 
 const formatDate = (ts: number) => {
@@ -21,6 +24,33 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Note | null>(null);
+  const leave = useRef<(() => Promise<boolean>) | null>(null);
+  const leaving = useRef(false);
+  const updateNotes = () => setNotes(allNotes());
+
+  const afterLeave = async (action: () => void) => {
+    if (leaving.current) return;
+    leaving.current = true;
+    try {
+      if (!leave.current || await leave.current()) action();
+    } finally {
+      leaving.current = false;
+    }
+  };
+  const select = (id: string | null) => {
+    if (id === selected) return;
+    void afterLeave(() => {
+      setDraft(null);
+      setSelected(id);
+    });
+  };
+  const create = () => void afterLeave(() => {
+    const now = Date.now();
+    const note = { id: newId(), body: '', files: [], pinned: false, createdAt: now, updatedAt: now };
+    setDraft(note);
+    setSelected(note.id);
+  });
 
   useEffect(() => {
     let alive = true;
@@ -54,16 +84,21 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
     if (!q) return notes;
     return notes.filter((n) => (n.locked ? n.locked.title : n.body).toLowerCase().includes(q) || n.files.some((f) => f.name.toLowerCase().includes(q)));
   }, [notes, query]);
-  const current = notes.find((n) => n.id === selected) ?? null;
+  const current = notes.find((n) => n.id === selected) ?? draft;
 
   return (
     <div class={`layout${current ? ' has-note' : ''}`}>
       <aside class="sidebar">
         <header class="bar">
           <h2>Notes</h2>
-          <button class="icon-btn" title={`Đăng xuất (${email})`} onClick={onSignOut}>
-            <Icon name="logout" />
-          </button>
+          <div class="bar-actions">
+            <button class="icon-btn" title="Ghi chú mới" aria-label="Ghi chú mới" onClick={create}>
+              <Icon name="edit" />
+            </button>
+            <button class="icon-btn" title={`Đăng xuất (${email})`} aria-label="Đăng xuất" onClick={() => void afterLeave(onSignOut)}>
+              <Icon name="logout" />
+            </button>
+          </div>
         </header>
         <div class="search">
           <Icon name="search" size={16} />
@@ -75,7 +110,7 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
           {!loading && !shown.length && <li class="muted pad">{query ? 'Không tìm thấy ghi chú' : 'Chưa có ghi chú nào'}</li>}
           {shown.map((n) => (
             <li key={n.id}>
-              <button class={`item${n.id === selected ? ' on' : ''}`} onClick={() => setSelected(n.id)}>
+              <button class={`item${n.id === selected ? ' on' : ''}`} onClick={() => select(n.id)}>
                 <span class="item-title">
                   {n.pinned && <Icon name="pin" size={12} />}
                   {n.locked && <Icon name="lock" size={12} />}
@@ -92,7 +127,7 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
       </aside>
       <section class="pane">
         {current ? (
-          <NotePane key={current.id + current.updatedAt} note={current} onBack={() => setSelected(null)} />
+          <NotePane key={current.id} note={current} isNew={draft?.id === current.id} onBack={() => select(null)} onSaved={updateNotes} leave={leave} />
         ) : (
           <div class="empty muted">Chọn một ghi chú để đọc</div>
         )}
@@ -101,38 +136,88 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   );
 }
 
-function NotePane({ note, onBack }: { note: Note; onBack: () => void }) {
-  const [body, setBody] = useState<string | null>(note.locked ? null : note.body);
+function NotePane({ note, isNew, onBack, onSaved, leave }: {
+  note: Note;
+  isNew: boolean;
+  onBack: () => void;
+  onSaved: () => void;
+  leave: { current: (() => Promise<boolean>) | null };
+}) {
+  const [key, setKey] = useState<NoteKey | null>(null);
+  const edit = useNoteEditing(note, isNew, key, onSaved, leave);
+  const body = useMemo(() => {
+    if (!note.locked) return note.body;
+    if (!matchesLock(key, note.locked)) return null;
+    try { return readLocked(note.locked, key!); } catch { return null; }
+  }, [key, note.body, note.locked]);
   const html = useMemo(() => (body === null ? '' : renderMarkdown(body)), [body]);
   const ref = useRef<HTMLDivElement>(null);
   const attachments = note.files.filter((f) => f.kind === 'file');
+  const hasEditor = edit.initialBody !== undefined;
 
-  // Fill decrypted images into the placeholders produced by the renderer.
+  // Fill decrypted images into the placeholders produced by the reader.
   useEffect(() => {
+    if (hasEditor) return;
     ref.current?.querySelectorAll<HTMLImageElement>('img[data-att]').forEach((img) => {
       const f = note.files.find((x) => x.id === img.dataset.att);
-      if (f) fileUrl(f).then((u) => (img.src = u)).catch(() => img.classList.add('broken'));
+      if (f) void fileUrl(f).then((u) => (img.src = u)).catch(() => img.classList.add('broken'));
     });
-  }, [html, note.files]);
+  }, [html, note.files, hasEditor]);
 
   return (
     <article class="note">
       <header class="bar note-bar">
-        <button class="icon-btn back" onClick={onBack} title="Quay lại">
+        <button class="icon-btn back" onClick={onBack} title="Quay lại" aria-label="Quay lại">
           <Icon name="back" />
         </button>
-        <span class="muted small">Sửa lần cuối {formatDate(note.updatedAt)}</span>
+        <span class="muted small note-date">Sửa lần cuối {formatDate(note.updatedAt)}</span>
+        {edit.phase === 'read' && body !== null && <button class="note-action" onClick={() => void edit.start()}>Chỉnh sửa</button>}
+        {edit.phase === 'edit' && <button class="note-action primary" disabled={edit.uploading} onClick={() => void edit.finish()}>Xong</button>}
+        {edit.phase === 'starting' && <span class="small muted" role="status">Đang mở trình chỉnh sửa…</span>}
+        {edit.phase === 'finishing' && <span class="small muted" role="status">Đang lưu…</span>}
       </header>
-      {body === null ? (
-        <LockedPrompt note={note} onOpen={setBody} />
+      {edit.blocked && (
+        <div class="edit-notice" role="status">
+          <span>{edit.requested ? 'Đã gửi yêu cầu. Hãy thử lại sau khi thiết bị kia thoát ghi chú.' : 'Ghi chú đang được chỉnh sửa ở thiết bị khác. Thiết bị đó cần thoát ghi chú trước.'}</span>
+          <button class="note-action" disabled={edit.requested} onClick={() => void edit.requestRelease()}>Yêu cầu thoát</button>
+        </div>
+      )}
+      {edit.releaseRequested && (
+        <div class="edit-notice" role="status">
+          <span>Thiết bị khác yêu cầu bạn thoát ghi chú này.</span>
+          <button class="note-action" disabled={edit.phase !== 'edit' || edit.uploading} onClick={() => void edit.finish()}>Lưu và nhường quyền</button>
+        </div>
+      )}
+      {edit.error && <p class="error edit-error" role="alert">{edit.error}</p>}
+      {edit.phase === 'lost' && (
+        <div class="bar-actions edit-error">
+          <button class="note-action" onClick={() => void edit.recover()}>Lưu thành ghi chú mới</button>
+          <button class="note-action" onClick={() => { if (window.confirm('Bỏ phần chỉnh sửa chưa đồng bộ?')) edit.discard(); }}>Bỏ bản nháp</button>
+        </div>
+      )}
+      {hasEditor ? (
+        <Suspense fallback={<p class="muted" role="status">Đang tải trình chỉnh sửa…</p>}>
+          <NoteEditor
+            initialBody={edit.initialBody!}
+            files={edit.files}
+            editable={edit.phase === 'edit'}
+            onChange={edit.updateBody}
+            onAttach={(file) => edit.updateFiles((files) => [...files, file])}
+            onRemove={(file) => edit.updateFiles((files) => files.filter((f) => f.id !== file.id))}
+            onUploading={edit.onUploading}
+          />
+        </Suspense>
+      ) : body === null ? (
+        <LockedPrompt key={note.locked?.salt} note={note} onOpen={setKey} />
       ) : (
         <>
-          <div class="md" ref={ref} dangerouslySetInnerHTML={{ __html: html }} />
+          <div class="md note-reader" ref={ref} onClick={(event) => {
+            const target = event.target;
+            if (target instanceof Element && !target.closest('a, button') && !window.getSelection()?.toString()) void edit.start();
+          }} dangerouslySetInnerHTML={{ __html: html }} />
           {attachments.length > 0 && (
             <div class="files">
-              {attachments.map((f) => (
-                <FileChip key={f.id} file={f} />
-              ))}
+              {attachments.map((f) => <FileChip key={f.id} file={f} />)}
             </div>
           )}
         </>
@@ -141,7 +226,7 @@ function NotePane({ note, onBack }: { note: Note; onBack: () => void }) {
   );
 }
 
-function LockedPrompt({ note, onOpen }: { note: Note; onOpen: (body: string) => void }) {
+function LockedPrompt({ note, onOpen }: { note: Note; onOpen: (key: NoteKey) => void }) {
   const [pw, setPw] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');

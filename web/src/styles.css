@@ -132,3 +132,53 @@ h3 { margin: 0; }
   .back { display: grid; }
   .note-bar { justify-content: flex-start; }
 }
+
+/* Note editing */
+.bar-actions { display: flex; align-items: center; gap: 6px; }
+.note-date { flex: 1; }
+.note-action, .format-bar button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 10px;
+  background: var(--surface);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+}
+.note-action:hover, .format-bar button:hover { background: var(--sel); }
+.note-action.primary { background: var(--accent); color: var(--on-accent); }
+.edit-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 14px;
+}
+.edit-error { margin-bottom: 12px; }
+.format-bar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 0;
+  margin-bottom: 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.format-bar button[aria-pressed='true'] { background: var(--sel); color: var(--accent); }
+.note-reader, .note-editor { min-height: 9rem; }
+.note-editor { outline: none; }
+.note-editor p { white-space: pre-wrap; }
+.note-editor ul[data-type='taskList'] { list-style: none; padding-left: 4px; }
+.note-editor li[data-type='taskItem'] { display: flex; gap: 8px; align-items: baseline; }
+.note-editor li[data-type='taskItem'] > div { min-width: 0; flex: 1; }
+.note-editor li[data-type='taskItem'] > div > p { margin: 0; }
+.note-editor li[data-checked='true'] > div > p { color: var(--muted); text-decoration: line-through; }

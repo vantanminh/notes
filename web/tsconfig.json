@@ -11,7 +11,7 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "types": ["vite/client"],
-    "paths": { "@shared/crypto": ["../app/src/lib/crypto.ts"] }
+    "paths": { "@shared/crypto": ["../app/src/lib/crypto.ts"], "@shared/markdown": ["../app/src/lib/markdown.ts"] }
   },
   "include": ["src"]
 }

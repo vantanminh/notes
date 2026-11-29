@@ -2,6 +2,7 @@ import { AppState, type AppStateStatus } from 'react-native';
 import { Api, ApiError, type Change } from './api';
 import { hashText, openJSON, sealJSON } from './crypto';
 import { Meta, Notes, toPayload, type NotePayload } from './db';
+import { editHolder } from './editSession';
 import { notesChanged, syncStatusChanged } from './events';
 import { deleteLocalFiles, runFileJobs } from './files';
 import { getMasterKey, hasMasterKey } from './keyring';
@@ -58,15 +59,21 @@ function applyChange(c: Change) {
   }
 }
 
+export function applyEditSnapshot(change: Change) {
+  applyChange(change);
+  notesChanged.emit();
+}
+
 async function push() {
+  const blocked = new Set<string>();
   for (;;) {
-    const rows = Notes.dirty(PUSH_BATCH);
+    const rows = Notes.dirty(PUSH_BATCH, blocked);
     if (!rows.length) return;
     const sent: { id: string; rev: number; hash: string | null; base: number }[] = [];
-    const changes: { id: string; base: number; deleted?: boolean; data?: string }[] = [];
+    const changes: { id: string; base: number; deleted?: boolean; data?: string; holder?: string }[] = [];
     for (const r of rows) {
       if (r.deleted) {
-        changes.push({ id: r.id, base: r.version, deleted: true });
+        changes.push({ id: r.id, base: r.version, holder: editHolder(r.id), deleted: true });
         sent.push({ id: r.id, rev: r.rev, hash: null, base: r.version });
         continue;
       }
@@ -76,7 +83,7 @@ async function push() {
         Notes.markSynced(r.id, r.version, r.rev, hash);
         continue;
       }
-      changes.push({ id: r.id, base: r.version, data: sealJSON(getMasterKey(), p, aad(r.id)) });
+      changes.push({ id: r.id, base: r.version, holder: editHolder(r.id), data: sealJSON(getMasterKey(), p, aad(r.id)) });
       sent.push({ id: r.id, rev: r.rev, hash, base: r.version });
     }
     if (!changes.length) continue;
@@ -88,6 +95,7 @@ async function push() {
       if (s.hash === null) Notes.applyRemote(a.id, a.version, null, null);
       else Notes.markSynced(a.id, a.version, s.rev, s.hash);
     }
+    for (const id of res.blocked ?? []) blocked.add(id);
     for (const c of res.conflicts) applyChange(c);
     // Nobody else wrote in between: skip re-downloading what we just pushed.
     if (res.seq === before + 1) Meta.set('cursor', String(res.seq));
@@ -144,6 +152,12 @@ export function syncNow(): Promise<void> {
     }
   });
   return running;
+}
+
+/** Wait for an in-progress sync, then flush any edits saved while it was running. */
+export async function flushEdits() {
+  while (running) await running;
+  await syncNow();
 }
 
 /** Call after every local edit. */

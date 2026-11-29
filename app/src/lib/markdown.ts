@@ -7,10 +7,13 @@ export const ATT = 'att:';
 
 const escapeAttr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 
-export function mdToHtml(md: string, resolveImage: (id: string) => string | undefined): string {
+export function mdToHtml(md: string, resolveImage: (id: string) => string | undefined, escapeHtml = false): string {
   const marked = new Marked({ gfm: true, breaks: false });
   marked.use({
     renderer: {
+      html({ text }: Tokens.HTML | Tokens.Tag) {
+        return escapeHtml ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : text;
+      },
       list(token: Tokens.List) {
         const isTask = token.items.some((i) => i.task);
         const body = token.items.map((item) => this.listitem(item)).join('');

@@ -1,6 +1,6 @@
 # Notes – agent guide
 
-Monorepo: `app/` (Expo SDK 58 iOS app, see `app/AGENTS.md` for Expo rules), `web/` (Preact + Vite read-only web reader, served as Worker static assets) and `server/` (Cloudflare Worker).
+Monorepo: `app/` (Expo SDK 58 iOS app, see `app/AGENTS.md` for Expo rules), `web/` (Preact + Vite web editor, served as Worker static assets) and `server/` (Cloudflare Worker).
 
 ## Verify
 - Web: `cd web && npm run build` (typecheck + Vite build into `web/dist`, which the Worker serves).
@@ -12,6 +12,6 @@ Monorepo: `app/` (Expo SDK 58 iOS app, see `app/AGENTS.md` for Expo rules), `web
 - npm installs in `app/` need `npx expo install` (react-dom is pinned to match react to avoid peer conflicts).
 - After changing `server/wrangler.jsonc`, run `npm run types`.
 - Local email sending is simulated by wrangler; messages are written under `server/.wrangler/tmp/email`.
-- `web/` imports `app/src/lib/crypto.ts` via the `@shared/crypto` alias (deps deduped to web/node_modules).
+- `web/` imports `app/src/lib/crypto.ts` and `app/src/lib/markdown.ts` via the `@shared/crypto` and `@shared/markdown` aliases (deps deduped to web/node_modules).
 - New API path prefixes must be added to `assets.run_worker_first` in `server/wrangler.jsonc` and to the Vite proxy in `web/vite.config.ts`.
 - Crypto format is shared by app and e2e test (`app/src/lib/crypto.ts`); changing it breaks existing data.

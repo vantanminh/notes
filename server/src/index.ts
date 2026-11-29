@@ -326,6 +326,7 @@ api.post('/keys/reset', async (c) => {
     cursor = list.truncated ? list.cursor : undefined;
   } while (cursor);
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM note_edit_leases WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM notes WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM files WHERE user_id = ?').bind(userId),
     c.env.DB.prepare(
@@ -339,6 +340,53 @@ api.post('/keys/reset', async (c) => {
 
 type NoteRow = { id: string; version: number; seq: number; deleted: number; data: string };
 const toChange = (r: NoteRow) => ({ id: r.id, version: r.version, deleted: !!r.deleted, data: r.data });
+
+// The token identifies an editor instance, including separate tabs sharing a login.
+const EDIT_TTL = 60_000;
+type EditLease = { holder: string; expires_at: number; release_requested: number };
+
+api.post('/sync/:id/lease', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+  const { action, holder } = await body<{ action?: string; holder?: string }>(c);
+  if (!ID_RE.test(id) || typeof holder !== 'string' || !ID_RE.test(holder)) return fail(400, 'invalid');
+  const db = c.env.DB;
+  const now = Date.now();
+  const expiresAt = now + EDIT_TTL;
+
+  if (action === 'release') {
+    await db.prepare('DELETE FROM note_edit_leases WHERE user_id = ? AND note_id = ? AND holder = ?').bind(userId, id, holder).run();
+    return c.json({ ok: true });
+  }
+  if (action === 'request') {
+    const result = await db.prepare(
+      'UPDATE note_edit_leases SET release_requested = 1 WHERE user_id = ? AND note_id = ? AND holder != ? AND expires_at > ?',
+    ).bind(userId, id, holder, now).run();
+    return c.json({ requested: !!result.meta.changes });
+  }
+  if (action === 'renew') {
+    const lease = await db.prepare(
+      'UPDATE note_edit_leases SET expires_at = ? WHERE user_id = ? AND note_id = ? AND holder = ? AND expires_at > ? RETURNING release_requested',
+    ).bind(expiresAt, userId, id, holder, now).first<EditLease>();
+    if (!lease) return fail(409, 'edit_lease_lost');
+    return c.json({ expiresAt, releaseRequested: !!lease.release_requested });
+  }
+  if (action !== 'acquire') return fail(400, 'invalid');
+  const [, acquired, note] = await db.batch([
+    db.prepare('DELETE FROM note_edit_leases WHERE user_id = ? AND expires_at <= ?').bind(userId, now),
+    db.prepare(
+      `INSERT INTO note_edit_leases (user_id, note_id, holder, expires_at)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(user_id, note_id) DO UPDATE SET expires_at = excluded.expires_at
+       WHERE note_edit_leases.holder = ?3
+       RETURNING release_requested`,
+    ).bind(userId, id, holder, expiresAt),
+    db.prepare('SELECT id, version, seq, deleted, data FROM notes WHERE user_id = ? AND id = ?').bind(userId, id),
+  ]);
+  if (!acquired.results.length) return fail(423, 'note_editing');
+  const row = note.results[0] as NoteRow | undefined;
+  return c.json({ expiresAt, releaseRequested: !!(acquired.results[0] as Pick<EditLease, 'release_requested'>).release_requested, change: row ? toChange(row) : null });
+});
 
 // Pull: one indexed point read when nothing changed (the common case).
 api.get('/sync', async (c) => {
@@ -363,10 +411,11 @@ api.get('/sync', async (c) => {
 // Push: all changes in one transaction, one seq bump. Each row is a compare-and-swap on version.
 api.post('/sync', async (c) => {
   const userId = c.get('userId');
-  const { changes } = await body<{ changes?: { id: string; base: number; deleted?: boolean; data?: string }[] }>(c);
+  const { changes } = await body<{ changes?: { id: string; base: number; deleted?: boolean; data?: string; holder?: string }[] }>(c);
   if (!Array.isArray(changes) || !changes.length || changes.length > MAX_PUSH) fail(400, 'invalid');
   for (const ch of changes!) {
-    if (!ID_RE.test(ch.id) || !Number.isInteger(ch.base) || ch.base < 0) fail(400, 'invalid');
+    if (!ch || typeof ch.id !== 'string' || !ID_RE.test(ch.id) || !Number.isInteger(ch.base) || ch.base < 0) fail(400, 'invalid');
+    if (ch.holder !== undefined && (typeof ch.holder !== 'string' || !ID_RE.test(ch.holder))) fail(400, 'invalid');
     if (!ch.deleted && (typeof ch.data !== 'string' || ch.data.length > MAX_NOTE_BYTES)) fail(400, 'invalid');
   }
 
@@ -378,35 +427,51 @@ api.post('/sync', async (c) => {
     if (!u) fail(401, 'unauthorized');
     if (u!.storage_used + u!.notes_bytes + incoming > Number(c.env.STORAGE_LIMIT_BYTES)) fail(413, 'quota_exceeded');
   }
+  const now = Date.now();
+  const ids = JSON.stringify(changes!.map((ch) => ch.id));
   const results = await db.batch([
     db.prepare('UPDATE users SET seq = seq + 1 WHERE id = ? RETURNING seq').bind(userId),
     ...changes!.map((ch) =>
       db
         .prepare(
           `INSERT INTO notes (user_id, id, version, seq, deleted, data)
-           VALUES (?1, ?2, ?3 + 1, (SELECT seq FROM users WHERE id = ?1), ?4, ?5)
+           SELECT ?1, ?2, ?3 + 1, (SELECT seq FROM users WHERE id = ?1), ?4, ?5
+           WHERE (?3 = 0 OR EXISTS (SELECT 1 FROM notes WHERE user_id = ?1 AND id = ?2))
+             AND COALESCE((SELECT holder FROM note_edit_leases WHERE user_id = ?1 AND note_id = ?2 AND expires_at > ?7), '') = ?6
            ON CONFLICT(user_id, id) DO UPDATE SET
              version = excluded.version, seq = excluded.seq, deleted = excluded.deleted, data = excluded.data
            WHERE notes.version = ?3`,
         )
-        .bind(userId, ch.id, ch.base, ch.deleted ? 1 : 0, ch.deleted ? '' : ch.data!),
+        .bind(userId, ch.id, ch.base, ch.deleted ? 1 : 0, ch.deleted ? '' : ch.data!, ch.holder ?? '', now),
     ),
     db.prepare('UPDATE users SET notes_bytes = (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM notes WHERE user_id = ?1) WHERE id = ?1').bind(userId),
+    db.prepare('SELECT note_id, holder FROM note_edit_leases WHERE user_id = ? AND expires_at > ? AND note_id IN (SELECT value FROM json_each(?))').bind(userId, now, ids),
   ]);
   const seq = (results[0].results[0] as { seq: number }).seq;
   const accepted: { id: string; version: number }[] = [];
-  const rejected: string[] = [];
-  changes!.forEach((ch, i) => (results[i + 1].meta.changes ? accepted.push({ id: ch.id, version: ch.base + 1 }) : rejected.push(ch.id)));
-
-  let conflicts: ReturnType<typeof toChange>[] = [];
-  if (rejected.length) {
-    const { results: rows } = await db
-      .prepare(`SELECT id, version, seq, deleted, data FROM notes WHERE user_id = ? AND id IN (${rejected.map(() => '?').join(',')})`)
-      .bind(userId, ...rejected)
-      .all<NoteRow>();
-    conflicts = rows.map(toChange);
+  const blocked: string[] = [];
+  const rejected = new Map<string, number>();
+  const leases = new Map((results.at(-1)!.results as { note_id: string; holder: string }[]).map((row) => [row.note_id, row.holder]));
+  changes!.forEach((ch, i) => {
+    if (results[i + 1].meta.changes) accepted.push({ id: ch.id, version: ch.base + 1 });
+    else if ((leases.get(ch.id) ?? '') !== (ch.holder ?? '')) blocked.push(ch.id);
+    else rejected.set(ch.id, ch.base);
+  });
+  if (!accepted.length && !rejected.size && blocked.length && !changes!.some((ch) => ch.holder) && c.req.header('x-note-edit-leases') !== '1') {
+    return fail(423, 'note_editing');
   }
-  return c.json({ seq, accepted, conflicts });
+  const conflicts: ReturnType<typeof toChange>[] = [];
+  if (rejected.size) {
+    const { results: rows } = await db.prepare(
+      'SELECT id, version, seq, deleted, data FROM notes WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))',
+    ).bind(userId, JSON.stringify([...rejected.keys()])).all<NoteRow>();
+    for (const row of rows) {
+      conflicts.push(toChange(row));
+      rejected.delete(row.id);
+    }
+    for (const [id, base] of rejected) conflicts.push({ id, version: base + 1, deleted: true, data: '' });
+  }
+  return c.json({ seq, accepted, conflicts, blocked });
 });
 
 // ---------- Encrypted attachments (R2) ----------

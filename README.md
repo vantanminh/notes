@@ -4,13 +4,15 @@
 
 ```
 app/      Expo (SDK 58, expo-router, TenTap editor, expo-sqlite)
-web/      Trình đọc ghi chú trên web (Preact + Vite, ~40 KB gzip), phục vụ bằng Workers Static Assets
+web/      Trình chỉnh sửa ghi chú trên web (Preact + Vite), phục vụ bằng Workers Static Assets
 server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Sending
 ```
 
 ## Web
 
-- Chỉ đọc: danh sách, tìm kiếm, xem ghi chú (markdown, checklist, ảnh), mở ghi chú có mật khẩu, tải tệp đính kèm.
+- Xem, tạo và sửa ghi chú, định dạng văn bản, dùng checklist, thêm ảnh và tệp đính kèm. Có thể chỉnh sửa ghi chú có mật khẩu sau khi mở khoá.
+- Web và iPhone mở ghi chú ở chế độ đọc. Khi chạm nội dung hoặc bấm Chỉnh sửa, ứng dụng xin quyền chỉnh sửa riêng cho ghi chú đó. Chỉnh sửa ghi chú đã đồng bộ cần kết nối mạng.
+- Nếu thiết bị khác đang chỉnh sửa, bạn có thể gửi yêu cầu thoát. Phiên đang sửa sẽ thấy yêu cầu và có thể bấm Xong để lưu và nhường quyền. Quyền tự hết hạn sau 60 giây nếu thiết bị ngừng gia hạn.
 - Đăng nhập: **Dùng điện thoại** (web hiện mã `XXXX-XXXX`, iPhone vào Cài đặt → Đăng nhập trên web để nhập và xác nhận, kiểu YouTube trên TV) hoặc **email + mã 6 số**.
 - Sau đó vẫn phải nhập mã bảo mật 6 số; khoá chính chỉ nằm trong bộ nhớ tab (tải lại trang = nhập lại mã).
 - Cùng một Worker phục vụ cả web và API (cùng origin, không CORS). CSP chặt (`web/public/_headers`); HTML thô trong ghi chú bị escape, link chỉ cho http(s)/mailto.
@@ -45,6 +47,7 @@ server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Se
 ## Đồng bộ (giảm ghi DB)
 
 - Mọi chỉnh sửa lưu local (SQLite) ngay; push lên mạng được debounce: 2.5s sau lần gõ cuối, tối đa 15s.
+- Quyền chỉnh sửa được kiểm tra trong cùng transaction với cập nhật phiên bản, nên thiết bị khác vẫn đọc được trong khi phiên chỉnh sửa lưu.
 - Tất cả ghi chú thay đổi gửi trong **một request = một transaction D1**, chỉ tăng `seq` một lần.
 - Bỏ qua ghi chú có hash nội dung trùng lần đồng bộ trước; editor chỉ ghi khi markdown thực sự đổi.
 - Mỗi dòng là compare-and-swap theo `version`; xung đột không mất dữ liệu (bản local được giữ thành ghi chú riêng).

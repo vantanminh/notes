@@ -1,5 +1,6 @@
-import { derivePasswordKeyV1, derivePasswordKeyV2, derivePin, open, openJSON, unwrapMasterKey } from '@shared/crypto';
-import { Api, type Change } from './api';
+import { derivePasswordKeyV1, derivePasswordKeyV2, derivePin, open, openJSON, seal, sealJSON, unwrapMasterKey } from '@shared/crypto';
+import { summarize } from './render';
+import { Api, ApiError, type Change } from './api';
 
 export type FileRef = { id: string; name: string; size: number; mime: string; kind: 'image' | 'file' };
 export type LockBox = { salt: string; data: string; title: string; v?: 2 };
@@ -22,46 +23,110 @@ export async function unlockVault(pin: string, salt: string) {
 export function lockVault() {
   masterKey = null;
   notes.clear();
+  versions.clear();
+  generation++;
+  pulling = null;
   cursor = 0;
   for (const url of fileUrls.values()) URL.revokeObjectURL(url);
   fileUrls.clear();
 }
 
-// ---------- Notes (read-only mirror of the server, decrypted in memory) ----------
+// ---------- Encrypted notes ----------
 
 const notes = new Map<string, Note>();
+const versions = new Map<string, number>();
 let cursor = 0;
+let generation = 0;
+let pulling: Promise<boolean> | null = null;
 
-const apply = (c: Change) => {
+export function applySnapshot(c: Change) {
+  if (c.version <= (versions.get(c.id) ?? 0)) return;
   if (c.deleted) notes.delete(c.id);
   else notes.set(c.id, { ...openJSON<Omit<Note, 'id'>>(mk(), c.data, `note:${c.id}`), id: c.id });
-};
+  versions.set(c.id, c.version);
+}
 
-/** Pulls changes since the last cursor; an idle call is a single cheap request. */
-export async function refresh(): Promise<boolean> {
+async function pull(account: number): Promise<boolean> {
   let changed = false;
   for (;;) {
     const res = await Api.pull(cursor);
+    if (account !== generation) return false;
     if (res.reset) {
       notes.clear();
+      versions.clear();
       cursor = 0;
       changed = true;
       continue;
     }
-    res.changes.forEach(apply);
+    res.changes.forEach(applySnapshot);
     changed ||= res.changes.length > 0;
     cursor = res.cursor;
     if (!res.more) return changed;
   }
 }
 
+export function refresh(): Promise<boolean> {
+  if (pulling) return pulling;
+  const request = pull(generation).finally(() => {
+    if (pulling === request) pulling = null;
+  });
+  pulling = request;
+  return request;
+}
+
 export const allNotes = () => [...notes.values()].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
+export const getNote = (id: string) => notes.get(id);
+export const newId = () => crypto.randomUUID().replace(/-/g, '');
+
+export async function saveNote(note: Note, base: number, holder: string) {
+  const { id, ...payload } = note;
+  const data = sealJSON(mk(), payload, `note:${id}`);
+  if (data.length > 512 * 1024) throw new ApiError(413, 'note_too_large');
+  const account = generation;
+  const result = await Api.push([{ id, base, holder, data }]);
+  if (account !== generation) throw new ApiError(401, 'unauthorized');
+  const saved = result.accepted[0];
+  if (!saved) {
+    result.conflicts.forEach(applySnapshot);
+    throw new ApiError(409, result.blocked?.includes(id) ? 'edit_lease_lost' : 'edit_conflict');
+  }
+  if (saved.version > (versions.get(id) ?? 0)) {
+    versions.set(id, saved.version);
+    notes.set(id, note);
+  }
+  return saved.version;
+}
 
 // ---------- Password-locked notes ----------
 
-export async function openLocked(box: LockBox, password: string): Promise<string> {
+export type NoteKey = { salt: string; version?: 2; key: Uint8Array };
+const LOCK_AAD = 'note-lock:v1';
+export const matchesLock = (key: NoteKey | null, box: LockBox) => key?.salt === box.salt && key.version === box.v;
+export const readLocked = (box: LockBox, key: NoteKey) => openJSON<{ body: string }>(key.key, box.data, LOCK_AAD).body;
+
+export async function openLocked(box: LockBox, password: string): Promise<NoteKey> {
   const key = box.v === 2 ? await derivePasswordKeyV2(password, box.salt, mk()) : await derivePasswordKeyV1(password, box.salt);
-  return openJSON<{ body: string }>(key, box.data, 'note-lock:v1').body;
+  const unlocked = { salt: box.salt, version: box.v, key };
+  readLocked(box, unlocked);
+  return unlocked;
+}
+
+export function withEditedBody(note: Note, body: string, key: NoteKey | null): Note {
+  return {
+    ...note,
+    body: note.locked ? '' : body,
+    updatedAt: Date.now(),
+    locked: note.locked && key ? { ...note.locked, data: sealJSON(key.key, { body }, LOCK_AAD), title: summarize(body).title } : note.locked,
+  };
+}
+
+export async function attach(file: File, kind: FileRef['kind']): Promise<FileRef> {
+  if (file.size > 50 * 1024 * 1024 - 64) throw new ApiError(413, 'file_too_large');
+  const ref = { id: newId(), name: file.name, size: file.size, mime: file.type || 'application/octet-stream', kind };
+  const encrypted = seal(mk(), new Uint8Array(await file.arrayBuffer()), `file:${ref.id}`);
+  await Api.uploadFile(ref.id, encrypted as Uint8Array<ArrayBuffer>);
+  fileUrls.set(ref.id, URL.createObjectURL(file));
+  return ref;
 }
 
 // ---------- Attachments ----------

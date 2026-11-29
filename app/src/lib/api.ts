@@ -19,12 +19,12 @@ export const setUnauthorizedHandler = (fn: () => void) => (onUnauthorized = fn);
 export const authHeaders = (): Record<string, string> => (token ? { authorization: `Bearer ${token}` } : {});
 export const fileUrl = (id: string) => `${API_URL}/files/${id}`;
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
   let res: Response;
   try {
     res = await fetch(API_URL + path, {
       method,
-      headers: { ...authHeaders(), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      headers: { ...headers, ...authHeaders(), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -40,7 +40,15 @@ export async function api<T>(method: string, path: string, body?: unknown): Prom
 
 export type Change = { id: string; version: number; deleted: boolean; data: string };
 
+type PushResult = { seq: number; accepted: { id: string; version: number }[]; conflicts: Change[]; blocked?: string[] };
+type EditLease = { expiresAt: number; releaseRequested: boolean };
+
 export const Api = {
+  acquireEdit: (id: string, holder: string) => api<EditLease & { change: Change | null }>('POST', `/sync/${id}/lease`, { action: 'acquire', holder }),
+  renewEdit: (id: string, holder: string) => api<EditLease>('POST', `/sync/${id}/lease`, { action: 'renew', holder }),
+  requestEditRelease: (id: string, holder: string) => api<{ requested: boolean }>('POST', `/sync/${id}/lease`, { action: 'request', holder }),
+  releaseEdit: (id: string, holder: string) => api<{ ok: true }>('POST', `/sync/${id}/lease`, { action: 'release', holder }),
+
   startEmail: (email: string) => api<{ ok: true }>('POST', '/auth/email/start', { email }),
   verifyEmail: (email: string, code: string) => api<{ token: string; email: string }>('POST', '/auth/email/verify', { email, code }),
   google: (idToken: string) => api<{ token: string; email: string }>('POST', '/auth/google', { idToken }),
@@ -50,8 +58,8 @@ export const Api = {
   unlockKey: (authKey: string) => api<{ wrappedKey: string; serverShare: string }>('POST', '/keys/unlock', { authKey }),
   resetKey: () => api<{ ok: true }>('POST', '/keys/reset', { confirm: 'DELETE' }),
   pull: (since: number) => api<{ cursor: number; changes: Change[]; more: boolean; reset?: boolean }>('GET', `/sync?since=${since}`),
-  push: (changes: { id: string; base: number; deleted?: boolean; data?: string }[]) =>
-    api<{ seq: number; accepted: { id: string; version: number }[]; conflicts: Change[] }>('POST', '/sync', { changes }),
+  push: (changes: { id: string; base: number; deleted?: boolean; data?: string; holder?: string }[]) =>
+    api<PushResult>('POST', '/sync', { changes }, { 'x-note-edit-leases': '1' }),
   deviceLookup: (userCode: string) => api<{ client: string }>('POST', '/device/lookup', { userCode }),
   deviceApprove: (userCode: string) => api<{ ok: true }>('POST', '/device/approve', { userCode }),
   deleteFile: (id: string) => api<{ ok: true }>('DELETE', `/files/${id}`),

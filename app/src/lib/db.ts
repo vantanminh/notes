@@ -126,7 +126,8 @@ export const Notes = {
     const cur = db.getFirstSync<Row>('SELECT * FROM notes WHERE id = ?', id);
     if (cur && !cur.deleted && !cur.locked && !cur.body.trim() && cur.files === '[]') this.remove(id);
   },
-  dirty: (limit: number) => db.getAllSync<Row>('SELECT * FROM notes WHERE rev > synced_rev LIMIT ?', limit),
+  dirty: (limit: number, skip: Set<string>) =>
+    db.getAllSync<Row>('SELECT * FROM notes WHERE rev > synced_rev AND id NOT IN (SELECT value FROM json_each(?)) LIMIT ?', JSON.stringify([...skip]), limit),
   dirtyCount: () => db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM notes WHERE rev > synced_rev')?.n ?? 0,
   markSynced(id: string, version: number, rev: number, hash: string | null) {
     db.runSync('UPDATE notes SET version = ?, synced_rev = MAX(synced_rev, ?), synced_hash = ? WHERE id = ?', version, rev, hash, id);

@@ -7,9 +7,12 @@ const apiPaths = ['/auth', '/keys', '/sync', '/me', '/files', '/device'];
 export default defineConfig({
   resolve: {
     // Crypto format is shared with the iOS app; it is imported from there so both can never drift.
-    alias: { '@shared/crypto': fileURLToPath(new URL('../app/src/lib/crypto.ts', import.meta.url)) },
+    alias: {
+      '@shared/crypto': fileURLToPath(new URL('../app/src/lib/crypto.ts', import.meta.url)),
+      '@shared/markdown': fileURLToPath(new URL('../app/src/lib/markdown.ts', import.meta.url)),
+    },
     // ...but its dependencies must resolve from web/node_modules, not app/.
-    dedupe: ['@noble/ciphers', '@noble/hashes', '@scure/base'],
+    dedupe: ['@noble/ciphers', '@noble/hashes', '@scure/base', 'marked', 'node-html-markdown'],
   },
   oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
   server: { proxy: Object.fromEntries(apiPaths.map((p) => [p, api])) },
