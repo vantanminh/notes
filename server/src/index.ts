@@ -1,0 +1,376 @@
+import { Hono, type Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+type AppEnv = { Bindings: Env; Variables: { userId: string } };
+type Ctx = Context<AppEnv>;
+
+const SESSION_TTL = 180 * 24 * 3600;
+const CODE_TTL = 10 * 60 * 1000;
+const CODE_RESEND = 45 * 1000;
+const MAX_CODE_ATTEMPTS = 5;
+const FREE_KEY_FAILS = 5;
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_NOTE_BYTES = 512 * 1024;
+// Keeps a push (N upserts + seq bump + conflict read) under the D1 per-invocation query limit of the Free plan.
+const MAX_PUSH = 40;
+const PULL_PAGE = 500;
+const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+const googleJwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+const enc = new TextEncoder();
+
+const b64url = (buf: ArrayBuffer | Uint8Array) =>
+  btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64url = (s: string) =>
+  Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+const hmacKey = (secret: string, usage: ("sign" | "verify")[]) =>
+  crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, usage);
+const hmac = async (secret: string, msg: string) =>
+  b64url(await crypto.subtle.sign('HMAC', await hmacKey(secret, ['sign']), enc.encode(msg)));
+const sha256 = async (msg: string) => b64url(await crypto.subtle.digest('SHA-256', enc.encode(msg)));
+
+async function safeEqual(a: string, b: string) {
+  const [ha, hb] = await Promise.all([crypto.subtle.digest('SHA-256', enc.encode(a)), crypto.subtle.digest('SHA-256', enc.encode(b))]);
+  return crypto.subtle.timingSafeEqual(ha, hb);
+}
+
+const fail = (status: 400 | 401 | 403 | 404 | 409 | 413 | 423 | 429 | 502, error: string, extra?: object): never => {
+  throw new HTTPException(status, { res: Response.json({ error, ...extra }, { status }) });
+};
+
+async function body<T>(c: Ctx): Promise<T> {
+  try {
+    return await c.req.json<T>();
+  } catch {
+    return fail(400, 'invalid_json');
+  }
+}
+
+async function issueSession(env: Env, userId: string) {
+  const exp = Math.floor(Date.now() / 1000) + SESSION_TTL;
+  const payload = `${userId}.${exp}`;
+  return `v1.${payload}.${await hmac(env.AUTH_SECRET, payload)}`;
+}
+
+async function verifySession(env: Env, token: string): Promise<string | null> {
+  const [v, userId, exp, sig] = token.split('.');
+  if (v !== 'v1' || !userId || !exp || !sig || Number(exp) < Date.now() / 1000) return null;
+  const ok = await crypto.subtle.verify('HMAC', await hmacKey(env.AUTH_SECRET, ['verify']), fromB64url(sig), enc.encode(`${userId}.${exp}`));
+  return ok ? userId : null;
+}
+
+async function upsertUser(env: Env, email: string) {
+  const row = await env.DB.prepare(
+    `INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET email = excluded.email RETURNING id`,
+  )
+    .bind(crypto.randomUUID(), email, Date.now())
+    .first<{ id: string }>();
+  return row!.id;
+}
+
+async function rateLimit(c: Ctx, key: string) {
+  const ip = c.req.header('cf-connecting-ip') ?? 'local';
+  const { success } = await c.env.AUTH_LIMITER.limit({ key: `${key}:${ip}` });
+  if (!success) fail(429, 'rate_limited');
+}
+
+const app = new Hono<AppEnv>();
+
+app.onError((err, c) => {
+  if (err instanceof HTTPException) return err.getResponse();
+  console.error(JSON.stringify({ msg: 'unhandled', error: String(err), path: c.req.path }));
+  return c.json({ error: 'internal' }, 500);
+});
+
+app.get('/', (c) => c.json({ ok: true }));
+
+// ---------- Auth ----------
+
+app.post('/auth/email/start', async (c) => {
+  await rateLimit(c, 'email-start');
+  const { email: raw } = await body<{ email?: string }>(c);
+  const email = String(raw ?? '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) fail(400, 'invalid_email');
+
+  const prev = await c.env.DB.prepare('SELECT sent_at FROM login_codes WHERE email = ?').bind(email).first<{ sent_at: number }>();
+  if (prev && Date.now() - prev.sent_at < CODE_RESEND) fail(429, 'too_soon');
+
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
+  const now = Date.now();
+  await c.env.DB.prepare(
+    `INSERT INTO login_codes (email, code_hash, expires_at, sent_at, attempts) VALUES (?, ?, ?, ?, 0)
+     ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, sent_at = excluded.sent_at, attempts = 0`,
+  )
+    .bind(email, await hmac(c.env.AUTH_SECRET, `code:${email}:${code}`), now + CODE_TTL, now)
+    .run();
+
+  try {
+    await c.env.EMAIL.send({
+      to: email,
+      from: { email: c.env.MAIL_FROM, name: 'Notes' },
+      subject: `${code} là mã đăng nhập Notes`,
+      text: `Mã đăng nhập Notes của bạn: ${code}\n\nMã hết hạn sau 10 phút. Nếu bạn không yêu cầu, hãy bỏ qua email này.`,
+      html: `<div style="font-family:-apple-system,Helvetica,Arial,sans-serif;max-width:420px;margin:auto;padding:24px"><p style="color:#555">Mã đăng nhập Notes của bạn</p><p style="font-size:34px;letter-spacing:8px;font-weight:600;margin:16px 0">${code}</p><p style="color:#888;font-size:13px">Mã hết hạn sau 10 phút. Nếu bạn không yêu cầu, hãy bỏ qua email này.</p></div>`,
+    });
+  } catch (e) {
+    console.error(JSON.stringify({ msg: 'email_send_failed', code: (e as { code?: string }).code, error: String(e) }));
+    fail(502, 'email_failed');
+  }
+  return c.json({ ok: true });
+});
+
+app.post('/auth/email/verify', async (c) => {
+  await rateLimit(c, 'email-verify');
+  const { email: raw, code } = await body<{ email?: string; code?: string }>(c);
+  const email = String(raw ?? '').trim().toLowerCase();
+  const row = await c.env.DB.prepare(
+    'UPDATE login_codes SET attempts = attempts + 1 WHERE email = ? RETURNING code_hash, expires_at, attempts',
+  )
+    .bind(email)
+    .first<{ code_hash: string; expires_at: number; attempts: number }>();
+  if (!row || row.expires_at < Date.now() || row.attempts > MAX_CODE_ATTEMPTS) fail(400, 'code_expired');
+  if (!(await safeEqual(row!.code_hash, await hmac(c.env.AUTH_SECRET, `code:${email}:${String(code ?? '')}`)))) {
+    fail(400, 'code_invalid', { remaining: MAX_CODE_ATTEMPTS - row!.attempts });
+  }
+  await c.env.DB.prepare('DELETE FROM login_codes WHERE email = ?').bind(email).run();
+  const userId = await upsertUser(c.env, email);
+  return c.json({ token: await issueSession(c.env, userId), email });
+});
+
+app.post('/auth/google', async (c) => {
+  await rateLimit(c, 'google');
+  const { idToken } = await body<{ idToken?: string }>(c);
+  if (!idToken) fail(400, 'missing_token');
+  let payload;
+  try {
+    ({ payload } = await jwtVerify(idToken!, googleJwks, {
+      issuer: ['https://accounts.google.com', 'accounts.google.com'],
+      audience: c.env.GOOGLE_CLIENT_IDS.split(',').map((s) => s.trim()),
+    }));
+  } catch {
+    return fail(401, 'google_invalid');
+  }
+  const email = String(payload.email ?? '').toLowerCase();
+  if (!email || payload.email_verified !== true) fail(401, 'google_email_unverified');
+  const userId = await upsertUser(c.env, email);
+  return c.json({ token: await issueSession(c.env, userId), email });
+});
+
+// ---------- Authenticated routes ----------
+
+const api = new Hono<AppEnv>();
+
+api.use('*', async (c, next) => {
+  const token = c.req.header('authorization')?.replace(/^Bearer\s+/i, '') ?? '';
+  const userId = await verifySession(c.env, token);
+  if (!userId) fail(401, 'unauthorized');
+  c.set('userId', userId!);
+  await next();
+});
+
+api.get('/me', async (c) => {
+  const u = await c.env.DB.prepare('SELECT email, storage_used FROM users WHERE id = ?')
+    .bind(c.get('userId'))
+    .first<{ email: string; storage_used: number }>();
+  if (!u) fail(401, 'unauthorized');
+  return c.json({ email: u!.email, storageUsed: u!.storage_used, storageLimit: Number(c.env.STORAGE_LIMIT_BYTES) });
+});
+
+// ---------- E2E key escrow ----------
+// The client derives (authKey, pinKey) = scrypt(PIN, salt). The server only stores
+// HMAC(pepper, authKey) and the master key wrapped with HKDF(pinKey || serverShare).
+// serverShare is derived from a Worker secret and released only after a correct PIN proof,
+// so neither a D1 dump nor online guessing (rate limited) is enough to brute-force the PIN.
+
+const serverShare = (env: Env, userId: string) => hmac(env.KEY_PEPPER, `share:${userId}`);
+const verifierOf = (env: Env, userId: string, authKey: string) => hmac(env.KEY_PEPPER, `verify:${userId}:${authKey}`);
+
+api.get('/keys', async (c) => {
+  const userId = c.get('userId');
+  const u = await c.env.DB.prepare('SELECT key_salt, key_locked_until FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ key_salt: string | null; key_locked_until: number }>();
+  if (!u) fail(401, 'unauthorized');
+  if (u!.key_salt) return c.json({ hasKey: true, salt: u!.key_salt, lockedUntil: u!.key_locked_until });
+  return c.json({ hasKey: false, serverShare: await serverShare(c.env, userId) });
+});
+
+api.post('/keys/setup', async (c) => {
+  const userId = c.get('userId');
+  const { salt, authKey, wrappedKey } = await body<{ salt?: string; authKey?: string; wrappedKey?: string }>(c);
+  if (!salt || !authKey || !wrappedKey || salt.length > 64 || authKey.length > 64 || wrappedKey.length > 256) fail(400, 'invalid');
+  const res = await c.env.DB.prepare(
+    'UPDATE users SET key_salt = ?, key_verifier = ?, wrapped_key = ?, key_fails = 0, key_locked_until = 0 WHERE id = ? AND key_salt IS NULL',
+  )
+    .bind(salt, await verifierOf(c.env, userId, authKey!), wrappedKey, userId)
+    .run();
+  if (!res.meta.changes) fail(409, 'key_exists');
+  return c.json({ ok: true });
+});
+
+api.post('/keys/unlock', async (c) => {
+  const userId = c.get('userId');
+  const { authKey } = await body<{ authKey?: string }>(c);
+  const u = await c.env.DB.prepare('SELECT key_verifier, wrapped_key, key_fails, key_locked_until FROM users WHERE id = ?')
+    .bind(userId)
+    .first<{ key_verifier: string | null; wrapped_key: string; key_fails: number; key_locked_until: number }>();
+  if (!u?.key_verifier) fail(404, 'no_key');
+  if (u!.key_locked_until > Date.now()) fail(423, 'locked', { lockedUntil: u!.key_locked_until });
+
+  if (!(await safeEqual(u!.key_verifier!, await verifierOf(c.env, userId, String(authKey ?? ''))))) {
+    const fails = u!.key_fails + 1;
+    // Exponential lockout after a few free attempts: 1, 2, 4 ... minutes, capped at 24h.
+    const lockedUntil = fails >= FREE_KEY_FAILS ? Date.now() + Math.min(2 ** (fails - FREE_KEY_FAILS), 1440) * 60_000 : 0;
+    await c.env.DB.prepare('UPDATE users SET key_fails = ?, key_locked_until = ? WHERE id = ?').bind(fails, lockedUntil, userId).run();
+    fail(403, 'wrong_pin', { lockedUntil, remaining: Math.max(FREE_KEY_FAILS - fails, 0) });
+  }
+  if (u!.key_fails) await c.env.DB.prepare('UPDATE users SET key_fails = 0, key_locked_until = 0 WHERE id = ?').bind(userId).run();
+  return c.json({ wrappedKey: u!.wrapped_key, serverShare: await serverShare(c.env, userId) });
+});
+
+// Forgotten PIN: wipe everything (data is unrecoverable by design) and start over.
+api.post('/keys/reset', async (c) => {
+  const userId = c.get('userId');
+  const { confirm } = await body<{ confirm?: string }>(c);
+  if (confirm !== 'DELETE') fail(400, 'confirm_required');
+  let cursor: string | undefined;
+  do {
+    const list = await c.env.FILES.list({ prefix: `${userId}/`, cursor });
+    if (list.objects.length) await c.env.FILES.delete(list.objects.map((o) => o.key));
+    cursor = list.truncated ? list.cursor : undefined;
+  } while (cursor);
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM notes WHERE user_id = ?').bind(userId),
+    c.env.DB.prepare('DELETE FROM files WHERE user_id = ?').bind(userId),
+    c.env.DB.prepare(
+      'UPDATE users SET key_salt = NULL, key_verifier = NULL, wrapped_key = NULL, key_fails = 0, key_locked_until = 0, storage_used = 0, seq = seq + 1 WHERE id = ?',
+    ).bind(userId),
+  ]);
+  return c.json({ ok: true });
+});
+
+// ---------- Sync ----------
+
+type NoteRow = { id: string; version: number; seq: number; deleted: number; data: string };
+const toChange = (r: NoteRow) => ({ id: r.id, version: r.version, deleted: !!r.deleted, data: r.data });
+
+// Pull: one indexed point read when nothing changed (the common case).
+api.get('/sync', async (c) => {
+  const userId = c.get('userId');
+  const since = Math.max(0, Number(c.req.query('since') ?? 0) || 0);
+  const u = await c.env.DB.prepare('SELECT seq FROM users WHERE id = ?').bind(userId).first<{ seq: number }>();
+  if (!u) fail(401, 'unauthorized');
+  if (u!.seq <= since) return c.json({ cursor: u!.seq, changes: [], more: false, reset: u!.seq < since });
+
+  const { results } = await c.env.DB.prepare(
+    'SELECT id, version, seq, deleted, data FROM notes WHERE user_id = ? AND seq > ? ORDER BY seq LIMIT ?',
+  )
+    .bind(userId, since, PULL_PAGE)
+    .all<NoteRow>();
+  if (results.length < PULL_PAGE) return c.json({ cursor: u!.seq, changes: results.map(toChange), more: false });
+  // Only return whole seq groups so the cursor never splits a push.
+  const lastSeq = results[results.length - 1].seq;
+  const page = results.filter((r) => r.seq < lastSeq);
+  return c.json({ cursor: lastSeq - 1, changes: page.map(toChange), more: true });
+});
+
+// Push: all changes in one transaction, one seq bump. Each row is a compare-and-swap on version.
+api.post('/sync', async (c) => {
+  const userId = c.get('userId');
+  const { changes } = await body<{ changes?: { id: string; base: number; deleted?: boolean; data?: string }[] }>(c);
+  if (!Array.isArray(changes) || !changes.length || changes.length > MAX_PUSH) fail(400, 'invalid');
+  for (const ch of changes!) {
+    if (!ID_RE.test(ch.id) || !Number.isInteger(ch.base) || ch.base < 0) fail(400, 'invalid');
+    if (!ch.deleted && (typeof ch.data !== 'string' || ch.data.length > MAX_NOTE_BYTES)) fail(400, 'invalid');
+  }
+
+  const db = c.env.DB;
+  const results = await db.batch([
+    db.prepare('UPDATE users SET seq = seq + 1 WHERE id = ? RETURNING seq').bind(userId),
+    ...changes!.map((ch) =>
+      db
+        .prepare(
+          `INSERT INTO notes (user_id, id, version, seq, deleted, data)
+           VALUES (?1, ?2, ?3 + 1, (SELECT seq FROM users WHERE id = ?1), ?4, ?5)
+           ON CONFLICT(user_id, id) DO UPDATE SET
+             version = excluded.version, seq = excluded.seq, deleted = excluded.deleted, data = excluded.data
+           WHERE notes.version = ?3`,
+        )
+        .bind(userId, ch.id, ch.base, ch.deleted ? 1 : 0, ch.deleted ? '' : ch.data!),
+    ),
+  ]);
+  const seq = (results[0].results[0] as { seq: number }).seq;
+  const accepted: { id: string; version: number }[] = [];
+  const rejected: string[] = [];
+  changes!.forEach((ch, i) => (results[i + 1].meta.changes ? accepted.push({ id: ch.id, version: ch.base + 1 }) : rejected.push(ch.id)));
+
+  let conflicts: ReturnType<typeof toChange>[] = [];
+  if (rejected.length) {
+    const { results: rows } = await db
+      .prepare(`SELECT id, version, seq, deleted, data FROM notes WHERE user_id = ? AND id IN (${rejected.map(() => '?').join(',')})`)
+      .bind(userId, ...rejected)
+      .all<NoteRow>();
+    conflicts = rows.map(toChange);
+  }
+  return c.json({ seq, accepted, conflicts });
+});
+
+// ---------- Encrypted attachments (R2) ----------
+
+const fileKey = (userId: string, id: string) => `${userId}/${id}`;
+
+api.put('/files/:id', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+  const size = Number(c.req.header('content-length'));
+  if (!ID_RE.test(id)) fail(400, 'invalid_id');
+  if (!Number.isInteger(size) || size <= 0 || !c.req.raw.body) fail(400, 'length_required');
+  if (size > MAX_FILE_BYTES) fail(413, 'file_too_large');
+
+  const limit = Number(c.env.STORAGE_LIMIT_BYTES);
+  const reserved = await c.env.DB.prepare(
+    `UPDATE users SET storage_used = storage_used + ?1
+     WHERE id = ?2 AND storage_used + ?1 <= ?3 AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = ?2 AND id = ?4)`,
+  )
+    .bind(size, userId, limit, id)
+    .run();
+  if (!reserved.meta.changes) {
+    const exists = await c.env.DB.prepare('SELECT 1 FROM files WHERE user_id = ? AND id = ?').bind(userId, id).first();
+    if (exists) return c.json({ ok: true, existed: true });
+    fail(413, 'quota_exceeded');
+  }
+  try {
+    await c.env.FILES.put(fileKey(userId, id), c.req.raw.body, { httpMetadata: { contentType: 'application/octet-stream' } });
+    await c.env.DB.prepare('INSERT INTO files (user_id, id, size, created_at) VALUES (?, ?, ?, ?)').bind(userId, id, size, Date.now()).run();
+  } catch (e) {
+    await c.env.DB.prepare('UPDATE users SET storage_used = MAX(storage_used - ?, 0) WHERE id = ?').bind(size, userId).run();
+    throw e;
+  }
+  return c.json({ ok: true });
+});
+
+api.get('/files/:id', async (c) => {
+  const obj = await c.env.FILES.get(fileKey(c.get('userId'), c.req.param('id')));
+  if (!obj) fail(404, 'not_found');
+  return new Response(obj!.body, {
+    headers: { 'content-type': 'application/octet-stream', 'content-length': String(obj!.size), 'cache-control': 'private, no-store' },
+  });
+});
+
+api.delete('/files/:id', async (c) => {
+  const userId = c.get('userId');
+  const id = c.req.param('id');
+  const row = await c.env.DB.prepare('DELETE FROM files WHERE user_id = ? AND id = ? RETURNING size').bind(userId, id).first<{ size: number }>();
+  if (row) {
+    await c.env.DB.prepare('UPDATE users SET storage_used = MAX(storage_used - ?, 0) WHERE id = ?').bind(row.size, userId).run();
+    await c.env.FILES.delete(fileKey(userId, id));
+  }
+  return c.json({ ok: true });
+});
+
+app.route('/', api);
+
+export default app;

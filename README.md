@@ -1,0 +1,80 @@
+# Notes
+
+Ứng dụng ghi chú tối giản cho iOS (Expo) với backend hoàn toàn trên Cloudflare Workers, mã hoá đầu cuối.
+
+```
+app/      Expo (SDK 58, expo-router, TenTap editor, expo-sqlite)
+server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Sending
+```
+
+## Luồng người dùng
+
+1. Đăng nhập / đăng ký gộp chung: email + mã 6 số, hoặc Google.
+2. Mã bảo mật 6 số: lần đầu tạo (sinh khoá chính), thiết bị sau nhập để giải mã.
+3. Vào danh sách ghi chú. Đồng bộ tự động.
+
+## Mã hoá đầu cuối
+
+- Khoá chính (MK) 256-bit ngẫu nhiên, sinh trên thiết bị, lưu trong iOS Keychain (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`).
+- Ghi chú (JSON: markdown + danh sách tệp) và từng tệp đính kèm mã hoá bằng XChaCha20-Poly1305 với MK; AAD gắn với id để không thể tráo đổi bản mã.
+- PIN → `scrypt(N=2^14, r=8)` → `authKey` (chứng minh PIN với server) + `pinKey` (chỉ ở thiết bị).
+- MK được bọc bằng `HKDF(pinKey ‖ serverShare)`. `serverShare = HMAC(KEY_PEPPER, userId)` chỉ được trả khi `authKey` đúng; server chỉ lưu `HMAC(KEY_PEPPER, authKey)`.
+  - Lộ riêng D1 không đủ để dò PIN (cần thêm secret `KEY_PEPPER` của Worker).
+  - Dò online bị khoá luỹ tiến sau 5 lần sai (1, 2, 4… phút, tối đa 24h).
+  - Giới hạn: người vận hành có cả D1 lẫn `KEY_PEPPER` vẫn có thể dò 10^6 PIN offline. Đây là đánh đổi của PIN 6 số.
+- Quên PIN = không khôi phục được; app có tuỳ chọn xoá toàn bộ dữ liệu để tạo lại.
+- Khoá từng ghi chú bằng mật khẩu riêng: khoá = `HKDF(scrypt(mật khẩu, salt, N=2^11) ‖ MK)` — scrypt nhẹ để mở nhanh trên điện thoại, nhưng dò mật khẩu vẫn cần MK (chỉ có trong Keychain). Mở một lần thì giữ mở đến khi app vào nền. Chỉ tiêu đề hiện trong danh sách; ảnh/tệp vẫn chỉ mã hoá bằng MK.
+
+## Đồng bộ (giảm ghi DB)
+
+- Mọi chỉnh sửa lưu local (SQLite) ngay; push lên mạng được debounce: 2.5s sau lần gõ cuối, tối đa 15s.
+- Tất cả ghi chú thay đổi gửi trong **một request = một transaction D1**, chỉ tăng `seq` một lần.
+- Bỏ qua ghi chú có hash nội dung trùng lần đồng bộ trước; editor chỉ ghi khi markdown thực sự đổi.
+- Mỗi dòng là compare-and-swap theo `version`; xung đột không mất dữ liệu (bản local được giữ thành ghi chú riêng).
+- Pull theo cursor `seq`: khi không có gì mới chỉ tốn 1 lần đọc điểm. Poll 30s khi app mở, sync khi vào/ra nền.
+- Session là token ký HMAC (stateless), không đọc DB để xác thực.
+
+## Chạy local
+
+```bash
+# Backend
+cd server
+npm install
+cp .dev.vars.example .dev.vars   # điền AUTH_SECRET, KEY_PEPPER (chuỗi ngẫu nhiên dài)
+npm run db:migrate:local
+npm run dev                      # http://localhost:8787 — email được mô phỏng, nội dung ở .wrangler/tmp/email
+npm run e2e                      # kiểm thử end-to-end (cần dev server đang chạy)
+
+# App (cần development build vì có native module: TenTap, Google Sign-In)
+cd app
+npm install
+cp .env.example .env             # EXPO_PUBLIC_API_URL=http://<IP-máy>:8787 khi chạy trên điện thoại
+npx expo run:ios                 # hoặc: npx eas-cli@latest build --profile development --platform ios
+```
+
+## Triển khai Cloudflare
+
+```bash
+cd server
+npx wrangler login
+npx wrangler d1 create notes-db          # dán database_id vào wrangler.jsonc
+npx wrangler r2 bucket create notes-files
+npx wrangler email sending enable yourdomain.com
+# Sửa wrangler.jsonc: MAIL_FROM (địa chỉ thuộc domain trên), GOOGLE_CLIENT_IDS
+openssl rand -base64 48 | npx wrangler secret put AUTH_SECRET
+openssl rand -base64 48 | npx wrangler secret put KEY_PEPPER   # KHÔNG đổi sau khi có người dùng
+npm run db:migrate:remote
+npm run deploy
+```
+
+## Google Sign-In
+
+1. Google Cloud Console → tạo OAuth Client ID loại **iOS** (bundle id `com.example.notes`, đổi trong `app/app.json`).
+2. `app/app.json`: thay `iosUrlScheme` bằng reversed client id (`com.googleusercontent.apps.<id>`).
+3. `app/.env`: `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=<id>.apps.googleusercontent.com`.
+4. `server/wrangler.jsonc`: `GOOGLE_CLIENT_IDS` chứa iOS client id (và Web client id nếu bạn đặt `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`).
+
+## Giới hạn
+
+- 1 GB dung lượng tệp / người dùng (`STORAGE_LIMIT_BYTES`), tối đa 50 MB / tệp, 512 KB / ghi chú (đã mã hoá).
+- Ảnh được thu nhỏ còn cạnh dài 2048px, JPEG 75%.

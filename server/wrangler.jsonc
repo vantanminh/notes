@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "notes-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
+  },
+  "vars": {
+    // Domain must be onboarded to Cloudflare Email Sending
+    "MAIL_FROM": "noreply@example.com",
+    // Comma-separated Google OAuth client IDs (iOS client ID) accepted as id_token audience
+    "GOOGLE_CLIENT_IDS": "YOUR_IOS_CLIENT_ID.apps.googleusercontent.com",
+    "STORAGE_LIMIT_BYTES": "1073741824"
+  },
+  // Secrets (wrangler secret put / .dev.vars): AUTH_SECRET, KEY_PEPPER
+  "secrets": { "required": ["AUTH_SECRET", "KEY_PEPPER"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "notes-db", "database_id": "REPLACE_WITH_D1_ID", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "notes-files" }],
+  "send_email": [{ "name": "EMAIL" }],
+  "ratelimits": [
+    { "name": "AUTH_LIMITER", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } }
+  ]
+}
