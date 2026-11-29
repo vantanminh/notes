@@ -3,6 +3,7 @@ import Image from '@tiptap/extension-image';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
+import { Selection } from '@tiptap/pm/state';
 import { htmlToMd, mdToHtml } from '@shared/markdown';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { errorMessage } from './api';
@@ -25,11 +26,13 @@ export function NoteEditor({ initialBody, files, editable, onChange, onAttach, o
   const instance = useRef<Editor | null>(null);
   const editableRef = useRef(editable);
   editableRef.current = editable;
-  const [revision, setRevision] = useState(0);
+  const [, setRevision] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState('');
   const initial = useRef({ body: initialBody, onChange });
   const imageIds = useRef(new Map<string, string>());
+  const fileRefs = useRef(new Map(files.map((file) => [file.id, file])));
+  fileRefs.current = new Map(files.map((file) => [file.id, file]));
 
   useEffect(() => {
     const node = mount.current;
@@ -43,11 +46,27 @@ export function NoteEditor({ initialBody, files, editable, onChange, onAttach, o
       element: node,
       content,
       editable: editableRef.current,
-      autofocus: 'end',
       injectCSS: false,
       extensions: [
         StarterKit.configure({ link: { openOnClick: false }, underline: false }),
-        Image.configure({ allowBase64: true }),
+        Image.extend({
+          addNodeView() {
+            return ({ node }) => {
+              const img = document.createElement('img');
+              let active = true;
+              const src = String(node.attrs.src ?? '');
+              img.src = src;
+              img.alt = node.attrs.alt ?? '';
+              if (node.attrs.title) img.title = node.attrs.title;
+              const file = fileRefs.current.get(imageIds.current.get(src) ?? '');
+              if (file) void fileUrl(file).then((url) => {
+                if (active) img.srcset = url;
+              }).catch(() => { if (active) img.classList.add('broken'); });
+              // Preview URLs are display-only. Keep the encrypted attachment ID in the editor document.
+              return { dom: img, ignoreMutation: () => true, destroy: () => { active = false; } };
+            };
+          },
+        }).configure({ allowBase64: true }),
         TaskList,
         TaskItem.configure({ nested: true }),
       ],
@@ -55,12 +74,18 @@ export function NoteEditor({ initialBody, files, editable, onChange, onAttach, o
       onUpdate: ({ editor }) => {
         if (editableRef.current) initial.current.onChange(htmlToMd(editor.getHTML(), (src) => imageIds.current.get(src)));
       },
-      onSelectionUpdate: () => setRevision((r) => r + 1),
       onTransaction: () => setRevision((r) => r + 1),
     });
     instance.current = editor;
     setRevision((r) => r + 1);
+    const focus = requestAnimationFrame(() => {
+      if (!editableRef.current || editor.isDestroyed) return;
+      const { state, view } = editor;
+      view.dispatch(state.tr.setSelection(Selection.atEnd(state.doc)));
+      view.focus();
+    });
     return () => {
+      cancelAnimationFrame(focus);
       instance.current = null;
       editor.destroy();
     };
@@ -69,25 +94,6 @@ export function NoteEditor({ initialBody, files, editable, onChange, onAttach, o
   useEffect(() => {
     instance.current?.setEditable(editable, false);
   }, [editable]);
-
-  // Decoration only: keep the original attachment URI in the editor document, even if an image is unavailable.
-  useEffect(() => {
-    let active = true;
-    const showInlineImage = (img: HTMLImageElement, file: FileRef) => {
-      void fileUrl(file).then((url) => {
-        if (!active || !img.isConnected) return;
-        img.srcset = url;
-        img.classList.remove('broken');
-      }).catch(() => { if (active) img.classList.add('broken'); });
-    };
-    mount.current?.querySelectorAll<HTMLImageElement>('img').forEach((img) => {
-      if (img.srcset) return;
-      const id = imageIds.current.get(img.getAttribute('src') ?? '');
-      const file = files.find((f) => f.id === id);
-      if (file) showInlineImage(img, file);
-    });
-    return () => { active = false; };
-  }, [files, revision]);
 
   const addFile = async (file: File | undefined) => {
     if (!file || !editableRef.current) return;
@@ -102,6 +108,7 @@ export function NoteEditor({ initialBody, files, editable, onChange, onAttach, o
       if (kind === 'image') {
         const src = attachmentSource(ref.id);
         imageIds.current.set(src, ref.id);
+        fileRefs.current.set(ref.id, ref);
         instance.current.chain().focus().setImage({ src, alt: file.name }).run();
       }
     } catch (e) {
