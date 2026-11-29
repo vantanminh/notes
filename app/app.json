@@ -12,9 +12,9 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.example.notes",
+      "bundleIdentifier": "com.dymini.notes",
       "config": {
-        "usesNonExemptEncryption": false
+        "usesNonExemptEncryption": true
       },
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Notes cần truy cập ảnh để bạn chèn ảnh vào ghi chú.",
@@ -22,7 +22,7 @@
       }
     },
     "android": {
-      "package": "com.example.notes",
+      "package": "com.dymini.notes",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",

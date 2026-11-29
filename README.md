@@ -87,6 +87,24 @@ npm run db:migrate:remote
 npm run deploy                           # build web/ rồi deploy Worker + static assets
 ```
 
+## TestFlight (GitHub Actions, macOS runner miễn phí cho repo public)
+
+Workflow `.github/workflows/ios-testflight.yml` chạy khi bấm *Run workflow* hoặc push tag `v*`:
+`expo prebuild` → `xcodebuild archive` (ký tự động bằng App Store Connect API key) → export + upload thẳng lên TestFlight.
+
+Cần cấu hình trong GitHub → Settings → Secrets and variables → Actions:
+
+| Loại | Tên | Giá trị |
+|---|---|---|
+| Secret | `ASC_KEY_ID` | Key ID của App Store Connect API key (quyền **Admin**, để Xcode tạo chứng chỉ phân phối) |
+| Secret | `ASC_ISSUER_ID` | Issuer ID (trang Users and Access → Integrations) |
+| Secret | `ASC_KEY_P8` | Nội dung file `AuthKey_XXXX.p8` |
+| Variable | `APPLE_TEAM_ID` | Team ID 10 ký tự |
+| Variable (tuỳ chọn) | `EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID` | Bật Google Sign-In |
+| Variable (tuỳ chọn) | `IOS_EXPORT_COMPLIANCE_CODE` | Mã Apple cấp sau khi duyệt khai báo mã hoá, để khỏi trả lời mỗi build |
+
+Trước lần chạy đầu: tạo app trên App Store Connect với bundle id `com.dymini.notes` (tên "Dymini Notes").
+
 ## Google Sign-In
 
 1. Google Cloud Console → tạo OAuth Client ID loại **iOS** (bundle id `com.example.notes`, đổi trong `app/app.json`).
