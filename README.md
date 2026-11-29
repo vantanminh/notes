@@ -4,8 +4,16 @@
 
 ```
 app/      Expo (SDK 58, expo-router, TenTap editor, expo-sqlite)
+web/      Trình đọc ghi chú trên web (Preact + Vite, ~40 KB gzip), phục vụ bằng Workers Static Assets
 server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Sending
 ```
+
+## Web
+
+- Chỉ đọc: danh sách, tìm kiếm, xem ghi chú (markdown, checklist, ảnh), mở ghi chú có mật khẩu, tải tệp đính kèm.
+- Đăng nhập: **Dùng điện thoại** (web hiện mã `XXXX-XXXX`, iPhone vào Cài đặt → Đăng nhập trên web để nhập và xác nhận, kiểu YouTube trên TV) hoặc **email + mã 6 số**.
+- Sau đó vẫn phải nhập mã bảo mật 6 số; khoá chính chỉ nằm trong bộ nhớ tab (tải lại trang = nhập lại mã).
+- Cùng một Worker phục vụ cả web và API (cùng origin, không CORS). CSP chặt (`web/public/_headers`); HTML thô trong ghi chú bị escape, link chỉ cho http(s)/mailto.
 
 ## Luồng người dùng
 
@@ -24,6 +32,15 @@ server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Se
   - Giới hạn: người vận hành có cả D1 lẫn `KEY_PEPPER` vẫn có thể dò 10^6 PIN offline. Đây là đánh đổi của PIN 6 số.
 - Quên PIN = không khôi phục được; app có tuỳ chọn xoá toàn bộ dữ liệu để tạo lại.
 - Khoá từng ghi chú bằng mật khẩu riêng: khoá = `HKDF(scrypt(mật khẩu, salt, N=2^11) ‖ MK)` — scrypt nhẹ để mở nhanh trên điện thoại, nhưng dò mật khẩu vẫn cần MK (chỉ có trong Keychain). Mở một lần thì giữ mở đến khi app vào nền. Chỉ tiêu đề hiện trong danh sách; ảnh/tệp vẫn chỉ mã hoá bằng MK.
+
+## Chống lạm dụng
+
+- Mã email: 5 lần thử / mã, gửi lại sau 45s, tối đa 10 mã và 20 lần thử / email / 24h (không reset khi xin mã mới), cộng giới hạn theo IP.
+- Mã bảo mật: khoá luỹ tiến sau 5 lần sai, kiểm tra trước khi tính toán.
+- Ghi chú (đã mã hoá) tính chung vào 1 GB với ảnh/tệp, nên D1 không bị dùng làm kho miễn phí.
+- Đăng nhập web bằng mã thiết bị: mã dùng một lần, hết hạn 10 phút, app hiện trình duyệt + vị trí để người dùng xác nhận.
+- Secret (`AUTH_SECRET`, `KEY_PEPPER`) chỉ nằm trong Wrangler secrets / `.dev.vars` (bị git ignore).
+- Giới hạn đã biết: session là token ký (stateless) 180 ngày, chưa thu hồi từ xa được; đổi `AUTH_SECRET` sẽ đăng xuất mọi thiết bị.
 
 ## Đồng bộ (giảm ghi DB)
 
@@ -45,6 +62,9 @@ npm run db:migrate:local
 npm run dev                      # http://localhost:8787 — email được mô phỏng, nội dung ở .wrangler/tmp/email
 npm run e2e                      # kiểm thử end-to-end (cần dev server đang chạy)
 
+# Web (dev có hot reload, proxy API sang :8787)
+cd web && npm install && npm run dev
+
 # App (cần development build vì có native module: TenTap, Google Sign-In)
 cd app
 npm install
@@ -64,7 +84,7 @@ npx wrangler email sending enable yourdomain.com
 openssl rand -base64 48 | npx wrangler secret put AUTH_SECRET
 openssl rand -base64 48 | npx wrangler secret put KEY_PEPPER   # KHÔNG đổi sau khi có người dùng
 npm run db:migrate:remote
-npm run deploy
+npm run deploy                           # build web/ rồi deploy Worker + static assets
 ```
 
 ## Google Sign-In

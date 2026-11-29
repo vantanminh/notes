@@ -7,11 +7,15 @@ const messages: Record<string, string> = {
   rate_limited: 'Bạn thao tác quá nhanh. Thử lại sau ít phút.',
   email_failed: 'Không gửi được email. Thử lại sau.',
   code_invalid: 'Mã không đúng.',
+  too_many_codes: 'Đã gửi quá nhiều mã cho email này hôm nay. Thử lại sau 24 giờ.',
+  too_many_attempts: 'Nhập sai quá nhiều lần hôm nay. Thử lại sau 24 giờ.',
   code_expired: 'Mã đã hết hạn. Hãy gửi lại mã mới.',
   google_invalid: 'Đăng nhập Google thất bại.',
   google_email_unverified: 'Email Google chưa được xác minh.',
   wrong_pin: 'Mã bảo mật không đúng.',
+  quota_exceeded: 'Đã hết dung lượng 1 GB.',
   locked: 'Nhập sai quá nhiều lần. Thử lại sau.',
+  device_code_invalid: 'Mã không đúng hoặc đã hết hạn. Hãy kiểm tra lại mã trên trình duyệt.',
 };
 
 export function errorMessage(e: unknown) {

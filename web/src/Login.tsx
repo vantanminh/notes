@@ -1,0 +1,148 @@
+import { useEffect, useState } from 'preact/hooks';
+import { Api, errorMessage, type Session } from './api';
+import { CodeBoxes } from './CodeBoxes';
+
+export function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
+  const [mode, setMode] = useState<'phone' | 'email'>('phone');
+  return (
+    <main class="center">
+      <div class="card">
+        <div class="logo">N</div>
+        <h1>Notes</h1>
+        <p class="muted">Đọc ghi chú của bạn trên web. Mọi thứ được giải mã ngay trong trình duyệt.</p>
+        <div class="tabs" role="tablist">
+          <button class={mode === 'phone' ? 'on' : ''} onClick={() => setMode('phone')}>
+            Dùng điện thoại
+          </button>
+          <button class={mode === 'email' ? 'on' : ''} onClick={() => setMode('email')}>
+            Dùng email
+          </button>
+        </div>
+        {mode === 'phone' ? <PhoneLogin onSignedIn={onSignedIn} /> : <EmailLogin onSignedIn={onSignedIn} />}
+      </div>
+    </main>
+  );
+}
+
+/** TV-style login: show a code here, approve it in the iOS app. */
+function PhoneLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
+  const [code, setCode] = useState<{ deviceCode: string; userCode: string; expiresAt: number; interval: number } | null>(null);
+  const [error, setError] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    Api.deviceStart().then(
+      (c) => alive && setCode(c),
+      (e) => alive && setError(errorMessage(e)),
+    );
+    return () => void (alive = false);
+  }, [attempt]);
+
+  useEffect(() => {
+    if (!code) return;
+    let stop = false;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    const poll = async () => {
+      while (!stop && Date.now() < code.expiresAt) {
+        await new Promise((r) => setTimeout(r, code.interval * 1000));
+        if (stop || document.hidden) continue;
+        try {
+          const r = await Api.devicePoll(code.deviceCode);
+          if (r.status === 'approved') return onSignedIn({ token: r.token, email: r.email });
+          if (r.status === 'expired') break;
+        } catch {}
+      }
+      if (!stop) setAttempt((a) => a + 1);
+    };
+    void poll();
+    return () => {
+      stop = true;
+      clearInterval(tick);
+    };
+  }, [code]);
+
+  if (error)
+    return (
+      <div class="stack">
+        <p class="error">{error}</p>
+        <button class="btn" onClick={() => (setError(''), setAttempt((a) => a + 1))}>
+          Thử lại
+        </button>
+      </div>
+    );
+  const left = code ? Math.max(0, Math.ceil((code.expiresAt - now) / 1000)) : 0;
+  return (
+    <div class="stack">
+      <ol class="steps">
+        <li>Mở app <b>Notes</b> trên iPhone</li>
+        <li>
+          Vào <b>Cài đặt</b> → <b>Đăng nhập trên web</b>
+        </li>
+        <li>Nhập mã dưới đây</li>
+      </ol>
+      <div class="device-code">{code ? code.userCode : '····-····'}</div>
+      <p class="muted small">
+        {code ? `Đang chờ xác nhận… mã đổi sau ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Đang tạo mã…'}
+      </p>
+    </div>
+  );
+}
+
+function EmailLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
+  const [email, setEmail] = useState('');
+  const [sent, setSent] = useState(false);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const send = async (e?: Event) => {
+    e?.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      await Api.startEmail(email.trim().toLowerCase());
+      setSent(true);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verify = async (v: string) => {
+    setCode(v);
+    if (v.length < 6) return;
+    setBusy(true);
+    setError('');
+    try {
+      onSignedIn(await Api.verifyEmail(email.trim().toLowerCase(), v));
+    } catch (err) {
+      setError(errorMessage(err));
+      setCode('');
+      setBusy(false);
+    }
+  };
+
+  if (sent)
+    return (
+      <div class="stack">
+        <p class="muted">Nhập mã 6 số đã gửi tới {email}</p>
+        <CodeBoxes value={code} onChange={verify} disabled={busy} />
+        {error && <p class="error">{error}</p>}
+        <button class="link" onClick={() => (setSent(false), setCode(''))}>
+          Đổi email
+        </button>
+      </div>
+    );
+  return (
+    <form class="stack" onSubmit={send}>
+      <input class="input" type="email" placeholder="email@example.com" autoComplete="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} required />
+      <button class="btn" disabled={busy || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())}>
+        {busy ? 'Đang gửi…' : 'Gửi mã'}
+      </button>
+      {error && <p class="error">{error}</p>}
+    </form>
+  );
+}

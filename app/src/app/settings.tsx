@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Button, Icon } from '@/components/ui';
@@ -41,7 +42,9 @@ export default function Settings() {
     : sync.error
       ? sync.error === 'network'
         ? 'Ngoại tuyến – sẽ đồng bộ khi có mạng'
-        : 'Đồng bộ lỗi'
+        : sync.error === 'quota_exceeded'
+          ? 'Hết dung lượng – xoá bớt ảnh/tệp để đồng bộ tiếp'
+          : 'Đồng bộ lỗi'
       : sync.lastSync
         ? `Đã đồng bộ ${formatDate(sync.lastSync)}`
         : 'Chưa đồng bộ';
@@ -65,6 +68,11 @@ export default function Settings() {
       <Section t={t} title="Đồng bộ">
         <Row t={t} icon={sync.error ? 'icloud.slash' : 'checkmark.icloud'} label={syncText} />
         <Button variant="plain" title="Đồng bộ ngay" onPress={() => void syncNow()} loading={sync.syncing} />
+      </Section>
+
+      <Section t={t} title="Web">
+        <Row t={t} icon="desktopcomputer" label="Đọc ghi chú trên máy tính" />
+        <Button variant="secondary" title="Đăng nhập trên web" onPress={() => router.push('/web-login')} />
       </Section>
 
       <Section t={t} title="Bảo mật">

@@ -40,6 +40,7 @@ function RootStack() {
           options={{ title: '', headerBackTitle: 'Notes', headerTransparent: false, headerStyle: { backgroundColor: t.bg } }}
         />
         <Stack.Screen name="settings" options={{ title: 'Cài đặt', presentation: 'modal' }} />
+        <Stack.Screen name="web-login" options={{ title: 'Đăng nhập trên web', presentation: 'modal' }} />
       </Stack.Protected>
     </Stack>
   );

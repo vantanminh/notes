@@ -9,6 +9,10 @@ const SESSION_TTL = 180 * 24 * 3600;
 const CODE_TTL = 10 * 60 * 1000;
 const CODE_RESEND = 45 * 1000;
 const MAX_CODE_ATTEMPTS = 5;
+// Daily per-email budgets: without them an attacker could request fresh codes forever and keep guessing.
+const DAY = 24 * 3600 * 1000;
+const MAX_CODE_SENDS_PER_DAY = 10;
+const MAX_CODE_ATTEMPTS_PER_DAY = 20;
 const FREE_KEY_FAILS = 5;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_NOTE_BYTES = 512 * 1024;
@@ -16,6 +20,10 @@ const MAX_NOTE_BYTES = 512 * 1024;
 const MAX_PUSH = 40;
 const PULL_PAGE = 500;
 const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const DEVICE_TTL = 10 * 60 * 1000;
+const DEVICE_POLL_S = 3;
+// No 0/O/1/I so the code is easy to read off a screen and type on a phone.
+const USER_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const googleJwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
 const enc = new TextEncoder();
@@ -71,9 +79,9 @@ async function upsertUser(env: Env, email: string) {
   return row!.id;
 }
 
-async function rateLimit(c: Ctx, key: string) {
+async function rateLimit(c: Ctx, key: string, limiter: RateLimit = c.env.AUTH_LIMITER) {
   const ip = c.req.header('cf-connecting-ip') ?? 'local';
-  const { success } = await c.env.AUTH_LIMITER.limit({ key: `${key}:${ip}` });
+  const { success } = await limiter.limit({ key: `${key}:${ip}` });
   if (!success) fail(429, 'rate_limited');
 }
 
@@ -85,8 +93,6 @@ app.onError((err, c) => {
   return c.json({ error: 'internal' }, 500);
 });
 
-app.get('/', (c) => c.json({ ok: true }));
-
 // ---------- Auth ----------
 
 app.post('/auth/email/start', async (c) => {
@@ -95,16 +101,23 @@ app.post('/auth/email/start', async (c) => {
   const email = String(raw ?? '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) fail(400, 'invalid_email');
 
-  const prev = await c.env.DB.prepare('SELECT sent_at FROM login_codes WHERE email = ?').bind(email).first<{ sent_at: number }>();
-  if (prev && Date.now() - prev.sent_at < CODE_RESEND) fail(429, 'too_soon');
+  const now = Date.now();
+  const prev = await c.env.DB.prepare('SELECT sent_at, window_start, sends FROM login_codes WHERE email = ?')
+    .bind(email)
+    .first<{ sent_at: number; window_start: number; sends: number }>();
+  if (prev && now - prev.sent_at < CODE_RESEND) fail(429, 'too_soon');
+  if (prev && now - prev.window_start < DAY && prev.sends >= MAX_CODE_SENDS_PER_DAY) fail(429, 'too_many_codes');
 
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
-  const now = Date.now();
   await c.env.DB.prepare(
-    `INSERT INTO login_codes (email, code_hash, expires_at, sent_at, attempts) VALUES (?, ?, ?, ?, 0)
-     ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, sent_at = excluded.sent_at, attempts = 0`,
+    `INSERT INTO login_codes (email, code_hash, expires_at, sent_at, attempts, window_start, sends, day_attempts)
+     VALUES (?1, ?2, ?3, ?4, 0, ?4, 1, 0)
+     ON CONFLICT(email) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, sent_at = excluded.sent_at, attempts = 0,
+       window_start = CASE WHEN ?4 - login_codes.window_start >= ?5 THEN ?4 ELSE login_codes.window_start END,
+       sends = CASE WHEN ?4 - login_codes.window_start >= ?5 THEN 1 ELSE login_codes.sends + 1 END,
+       day_attempts = CASE WHEN ?4 - login_codes.window_start >= ?5 THEN 0 ELSE login_codes.day_attempts END`,
   )
-    .bind(email, await hmac(c.env.AUTH_SECRET, `code:${email}:${code}`), now + CODE_TTL, now)
+    .bind(email, await hmac(c.env.AUTH_SECRET, `code:${email}:${code}`), now + CODE_TTL, now, DAY)
     .run();
 
   try {
@@ -127,10 +140,11 @@ app.post('/auth/email/verify', async (c) => {
   const { email: raw, code } = await body<{ email?: string; code?: string }>(c);
   const email = String(raw ?? '').trim().toLowerCase();
   const row = await c.env.DB.prepare(
-    'UPDATE login_codes SET attempts = attempts + 1 WHERE email = ? RETURNING code_hash, expires_at, attempts',
+    'UPDATE login_codes SET attempts = attempts + 1, day_attempts = day_attempts + 1 WHERE email = ? RETURNING code_hash, expires_at, attempts, day_attempts',
   )
     .bind(email)
-    .first<{ code_hash: string; expires_at: number; attempts: number }>();
+    .first<{ code_hash: string; expires_at: number; attempts: number; day_attempts: number }>();
+  if (row && row.day_attempts > MAX_CODE_ATTEMPTS_PER_DAY) fail(429, 'too_many_attempts');
   if (!row || row.expires_at < Date.now() || row.attempts > MAX_CODE_ATTEMPTS) fail(400, 'code_expired');
   if (!(await safeEqual(row!.code_hash, await hmac(c.env.AUTH_SECRET, `code:${email}:${String(code ?? '')}`)))) {
     fail(400, 'code_invalid', { remaining: MAX_CODE_ATTEMPTS - row!.attempts });
@@ -159,6 +173,54 @@ app.post('/auth/google', async (c) => {
   return c.json({ token: await issueSession(c.env, userId), email });
 });
 
+// ---------- Device login (web): the browser shows a code, a signed-in phone approves it ----------
+
+const normalizeUserCode = (s: unknown) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+function describeClient(c: Ctx) {
+  const ua = c.req.header('user-agent') ?? '';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Trình duyệt';
+  const os = /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) && !/Mobile/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Linux/.test(ua) ? 'Linux' : '';
+  const cf = c.req.raw.cf as { city?: string; country?: string } | undefined;
+  const place = [cf?.city, cf?.country].filter(Boolean).join(', ');
+  return [os ? `${browser} trên ${os}` : browser, place].filter(Boolean).join(' · ').slice(0, 120);
+}
+
+app.post('/auth/device/start', async (c) => {
+  await rateLimit(c, 'device-start');
+  const deviceCode = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const userCode = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => USER_CODE_ALPHABET[b % USER_CODE_ALPHABET.length]).join('');
+  const now = Date.now();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM device_logins WHERE expires_at < ?').bind(now),
+    c.env.DB.prepare('INSERT INTO device_logins (user_code, device_hash, client, expires_at) VALUES (?, ?, ?, ?)').bind(
+      userCode,
+      await sha256(deviceCode),
+      describeClient(c),
+      now + DEVICE_TTL,
+    ),
+  ]);
+  return c.json({ deviceCode, userCode: `${userCode.slice(0, 4)}-${userCode.slice(4)}`, expiresAt: now + DEVICE_TTL, interval: DEVICE_POLL_S });
+});
+
+// A pending poll is one point read; a looser per-IP limit keeps anonymous polling from becoming a D1 read flood.
+app.post('/auth/device/poll', async (c) => {
+  await rateLimit(c, 'device-poll', c.env.POLL_LIMITER);
+  const { deviceCode } = await body<{ deviceCode?: string }>(c);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(String(deviceCode ?? ''))) return c.json({ status: 'expired' });
+  const hash = await sha256(String(deviceCode ?? ''));
+  const row = await c.env.DB.prepare('SELECT user_id, expires_at FROM device_logins WHERE device_hash = ?')
+    .bind(hash)
+    .first<{ user_id: string | null; expires_at: number }>();
+  if (!row || row.expires_at < Date.now()) return c.json({ status: 'expired' });
+  if (!row.user_id) return c.json({ status: 'pending' });
+  const claimed = await c.env.DB.prepare('DELETE FROM device_logins WHERE device_hash = ? RETURNING user_id').bind(hash).first<{ user_id: string }>();
+  if (!claimed) return c.json({ status: 'expired' });
+  const u = await c.env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(claimed.user_id).first<{ email: string }>();
+  if (!u) return c.json({ status: 'expired' });
+  return c.json({ status: 'approved', token: await issueSession(c.env, claimed.user_id), email: u.email });
+});
+
 // ---------- Authenticated routes ----------
 
 const api = new Hono<AppEnv>();
@@ -172,11 +234,32 @@ api.use('*', async (c, next) => {
 });
 
 api.get('/me', async (c) => {
-  const u = await c.env.DB.prepare('SELECT email, storage_used FROM users WHERE id = ?')
+  const u = await c.env.DB.prepare('SELECT email, storage_used, notes_bytes FROM users WHERE id = ?')
     .bind(c.get('userId'))
-    .first<{ email: string; storage_used: number }>();
+    .first<{ email: string; storage_used: number; notes_bytes: number }>();
   if (!u) fail(401, 'unauthorized');
-  return c.json({ email: u!.email, storageUsed: u!.storage_used, storageLimit: Number(c.env.STORAGE_LIMIT_BYTES) });
+  return c.json({ email: u!.email, storageUsed: u!.storage_used + u!.notes_bytes, storageLimit: Number(c.env.STORAGE_LIMIT_BYTES) });
+});
+
+// Phone side of device login: look up who is asking (shown for confirmation), then approve.
+api.post('/device/lookup', async (c) => {
+  await rateLimit(c, `device-approve:${c.get('userId')}`);
+  const { userCode } = await body<{ userCode?: string }>(c);
+  const row = await c.env.DB.prepare('SELECT client FROM device_logins WHERE user_code = ? AND user_id IS NULL AND expires_at > ?')
+    .bind(normalizeUserCode(userCode), Date.now())
+    .first<{ client: string }>();
+  if (!row) fail(404, 'device_code_invalid');
+  return c.json({ client: row!.client });
+});
+
+api.post('/device/approve', async (c) => {
+  await rateLimit(c, `device-approve:${c.get('userId')}`);
+  const { userCode } = await body<{ userCode?: string }>(c);
+  const res = await c.env.DB.prepare('UPDATE device_logins SET user_id = ? WHERE user_code = ? AND user_id IS NULL AND expires_at > ?')
+    .bind(c.get('userId'), normalizeUserCode(userCode), Date.now())
+    .run();
+  if (!res.meta.changes) fail(404, 'device_code_invalid');
+  return c.json({ ok: true });
 });
 
 // ---------- E2E key escrow ----------
@@ -246,7 +329,7 @@ api.post('/keys/reset', async (c) => {
     c.env.DB.prepare('DELETE FROM notes WHERE user_id = ?').bind(userId),
     c.env.DB.prepare('DELETE FROM files WHERE user_id = ?').bind(userId),
     c.env.DB.prepare(
-      'UPDATE users SET key_salt = NULL, key_verifier = NULL, wrapped_key = NULL, key_fails = 0, key_locked_until = 0, storage_used = 0, seq = seq + 1 WHERE id = ?',
+      'UPDATE users SET key_salt = NULL, key_verifier = NULL, wrapped_key = NULL, key_fails = 0, key_locked_until = 0, storage_used = 0, notes_bytes = 0, seq = seq + 1 WHERE id = ?',
     ).bind(userId),
   ]);
   return c.json({ ok: true });
@@ -288,6 +371,13 @@ api.post('/sync', async (c) => {
   }
 
   const db = c.env.DB;
+  // Encrypted notes count toward the same 1 GB as attachments, so D1 can't be used as free bulk storage.
+  const incoming = changes!.reduce((n, ch) => n + (ch.deleted ? 0 : ch.data!.length), 0);
+  if (incoming) {
+    const u = await db.prepare('SELECT storage_used, notes_bytes FROM users WHERE id = ?').bind(userId).first<{ storage_used: number; notes_bytes: number }>();
+    if (!u) fail(401, 'unauthorized');
+    if (u!.storage_used + u!.notes_bytes + incoming > Number(c.env.STORAGE_LIMIT_BYTES)) fail(413, 'quota_exceeded');
+  }
   const results = await db.batch([
     db.prepare('UPDATE users SET seq = seq + 1 WHERE id = ? RETURNING seq').bind(userId),
     ...changes!.map((ch) =>
@@ -301,6 +391,7 @@ api.post('/sync', async (c) => {
         )
         .bind(userId, ch.id, ch.base, ch.deleted ? 1 : 0, ch.deleted ? '' : ch.data!),
     ),
+    db.prepare('UPDATE users SET notes_bytes = (SELECT COALESCE(SUM(LENGTH(data)), 0) FROM notes WHERE user_id = ?1) WHERE id = ?1').bind(userId),
   ]);
   const seq = (results[0].results[0] as { seq: number }).seq;
   const accepted: { id: string; version: number }[] = [];
@@ -333,7 +424,7 @@ api.put('/files/:id', async (c) => {
   const limit = Number(c.env.STORAGE_LIMIT_BYTES);
   const reserved = await c.env.DB.prepare(
     `UPDATE users SET storage_used = storage_used + ?1
-     WHERE id = ?2 AND storage_used + ?1 <= ?3 AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = ?2 AND id = ?4)`,
+     WHERE id = ?2 AND storage_used + notes_bytes + ?1 <= ?3 AND NOT EXISTS (SELECT 1 FROM files WHERE user_id = ?2 AND id = ?4)`,
   )
     .bind(size, userId, limit, id)
     .run();

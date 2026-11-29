@@ -52,5 +52,7 @@ export const Api = {
   pull: (since: number) => api<{ cursor: number; changes: Change[]; more: boolean; reset?: boolean }>('GET', `/sync?since=${since}`),
   push: (changes: { id: string; base: number; deleted?: boolean; data?: string }[]) =>
     api<{ seq: number; accepted: { id: string; version: number }[]; conflicts: Change[] }>('POST', '/sync', { changes }),
+  deviceLookup: (userCode: string) => api<{ client: string }>('POST', '/device/lookup', { userCode }),
+  deviceApprove: (userCode: string) => api<{ ok: true }>('POST', '/device/approve', { userCode }),
   deleteFile: (id: string) => api<{ ok: true }>('DELETE', `/files/${id}`),
 };

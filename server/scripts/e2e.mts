@@ -46,6 +46,7 @@ const p1 = await req('POST', '/sync', { changes: [{ id, base: 0, data: C.sealJSO
 assert(p1.j.accepted[0]?.version === 1, 'push new');
 const p2 = await req('POST', '/sync', { changes: [{ id, base: 0, data: 'x' }] });
 assert(p2.j.conflicts.length === 1 && p2.j.accepted.length === 0, 'conflict detected');
+assert((await req('GET', '/me')).j.storageUsed > 0, 'notes count toward quota');
 const pull = await req('GET', '/sync?since=0');
 assert(pull.j.changes.length === 1 && C.openJSON<any>(mk, pull.j.changes[0].data, `note:${id}`).body === '# Hi', 'pull + decrypt');
 const idle = await req('GET', `/sync?since=${pull.j.cursor}`); assert(idle.j.changes.length === 0, 'idle pull empty');
@@ -61,4 +62,35 @@ await req('DELETE', '/files/' + fid); assert((await req('GET', '/me')).j.storage
 const tok = token; token = 'v1.x.9999999999.abc'; assert((await req('GET', '/me')).s === 401, 'bad token'); token = tok;
 assert((await req('POST', '/keys/reset', { confirm: 'DELETE' })).s === 200, 'reset');
 assert((await req('GET', '/keys')).j.hasKey === false, 'reset clears key');
+// device (TV-style) login for the web reader
+const html = await fetch(B + '/').then((r) => r.text());
+assert(html.includes('<div id="app">'), 'web app served at /');
+assert((await fetch(B + '/some/deep/link').then((r) => r.text())).includes('<div id="app">'), 'SPA fallback');
+assert((await fetch(B + '/me')).status === 401, '/me still hits the Worker');
+const phoneToken = token;
+token = '';
+const d = await req('POST', '/auth/device/start');
+assert(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(d.j.userCode) && d.j.deviceCode, 'device start');
+assert((await req('POST', '/auth/device/poll', { deviceCode: d.j.deviceCode })).j.status === 'pending', 'poll pending');
+assert((await req('POST', '/device/approve', { userCode: d.j.userCode })).s === 401, 'approve needs auth');
+token = phoneToken;
+assert((await req('POST', '/device/lookup', { userCode: 'ZZZZ-ZZZZ' })).s === 404, 'lookup unknown code');
+assert(typeof (await req('POST', '/device/lookup', { userCode: d.j.userCode.toLowerCase() })).j.client === 'string', 'lookup shows client');
+assert((await req('POST', '/device/approve', { userCode: d.j.userCode })).s === 200, 'approve');
+assert((await req('POST', '/device/approve', { userCode: d.j.userCode })).s === 404, 'approve is one-shot');
+token = '';
+const ok = await req('POST', '/auth/device/poll', { deviceCode: d.j.deviceCode });
+assert(ok.j.status === 'approved' && ok.j.email === email && ok.j.token, 'poll approved -> session');
+assert((await req('POST', '/auth/device/poll', { deviceCode: d.j.deviceCode })).j.status === 'expired', 'device code single use');
+token = ok.j.token;
+assert((await req('GET', '/me')).j.email === email, 'web session works');
+assert((await req('POST', '/auth/device/poll', { deviceCode: 'nope' })).j.status === 'expired', 'bogus device code');
+// per-email daily verify budget (spread over fake IPs to stay under the per-IP limiter)
+const victim = `v${Date.now()}@example.com`;
+await req('POST', '/auth/email/start', { email: victim });
+let last: any;
+for (let i = 0; i < 21; i++) {
+  last = await fetch(B + '/auth/email/verify', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': `10.0.0.${i}` }, body: JSON.stringify({ email: victim, code: '000000' }) }).then((r) => r.json());
+}
+assert(last.error === 'too_many_attempts', 'daily verify budget per email');
 console.log('ALL OK');
