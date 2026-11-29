@@ -13,6 +13,8 @@ const messages: Record<string, string> = {
   google_invalid: 'Đăng nhập Google thất bại.',
   google_email_unverified: 'Email Google chưa được xác minh.',
   wrong_pin: 'Mã bảo mật không đúng.',
+  recovery_vault_changed: 'Khóa mã hóa đã thay đổi. Hãy đăng nhập lại hoặc dùng mã bảo mật.',
+  recovery_invalid_key: 'Bản sao khóa không hợp lệ. Hãy dùng mã bảo mật.',
   quota_exceeded: 'Đã hết dung lượng 1 GB.',
   locked: 'Nhập sai quá nhiều lần. Thử lại sau.',
   device_code_invalid: 'Mã không đúng hoặc đã hết hạn. Hãy kiểm tra lại mã trên trình duyệt.',

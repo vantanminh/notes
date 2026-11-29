@@ -1,12 +1,15 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Button, Icon } from '@/components/ui';
-import { Api } from '@/lib/api';
+import { Button, ErrorText, Icon } from '@/components/ui';
+import { Api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { Notes } from '@/lib/db';
+import { errorMessage } from '@/lib/errors';
 import { formatBytes, formatDate } from '@/lib/format';
 import { useSyncState } from '@/lib/hooks';
+import { hasICloudRecoveryKey, removeICloudRecoveryKey, saveICloudRecoveryKey, supportsICloudRecovery } from '@/lib/icloudRecovery';
+import { promptText } from '@/lib/prompt';
 import { syncNow } from '@/lib/sync';
 import { useTheme } from '@/lib/theme';
 
@@ -28,7 +31,7 @@ export default function Settings() {
       'Đăng xuất?',
       pending
         ? `Còn ${pending} ghi chú chưa đồng bộ và sẽ bị mất trên thiết bị này.`
-        : 'Ghi chú sẽ được xoá khỏi thiết bị này. Đăng nhập lại và nhập mã bảo mật để xem lại.',
+        : 'Ghi chú sẽ được xoá khỏi thiết bị này. Đăng nhập lại để mở ghi chú bằng mã bảo mật hoặc iCloud Keychain nếu đã bật.',
       [
         { text: 'Huỷ', style: 'cancel' },
         { text: 'Đăng xuất', style: 'destructive', onPress: () => void signOut() },
@@ -82,8 +85,87 @@ export default function Settings() {
         </Text>
       </Section>
 
+      {supportsICloudRecovery && <ICloudRecoverySection t={t} />}
+
       <Button variant="danger" title="Đăng xuất" onPress={confirmSignOut} />
     </ScrollView>
+  );
+}
+
+function ICloudRecoverySection({ t }: { t: ReturnType<typeof useTheme> }) {
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState('');
+  const statusError = 'Không thể kiểm tra bản sao khóa trong iCloud Keychain.';
+
+  useEffect(() => {
+    let active = true;
+    void hasICloudRecoveryKey().then(
+      (value) => { if (active) setSaved(value); },
+      (e) => { if (active) setError(e instanceof ApiError ? errorMessage(e) : statusError); },
+    ).finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [statusError]);
+
+  const run = async (action: () => Promise<void>, fallback: string) => {
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+    } catch (e) {
+      setError(e instanceof ApiError ? errorMessage(e) : fallback);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refresh = () => run(async () => {
+    setSaved(await hasICloudRecoveryKey());
+  }, statusError);
+
+  const enable = () => run(async () => {
+    const pin = await promptText('Bật khôi phục khóa', 'Nhập mã bảo mật 6 số để lưu khóa mã hóa vào iCloud Keychain.');
+    if (pin === null) return;
+    if (!/^\d{6}$/.test(pin)) {
+      setError('Nhập đúng 6 chữ số của mã bảo mật.');
+      return;
+    }
+    await saveICloudRecoveryKey(pin);
+    setSaved(true);
+  }, 'Không thể lưu khóa. Kiểm tra iCloud Keychain và thử lại.');
+
+  const disable = () => Alert.alert(
+    'Xóa bản sao khóa?',
+    'Sau khi iCloud đồng bộ việc xóa, bạn sẽ cần mã bảo mật để mở ghi chú trên iPhone mới.',
+    [
+      { text: 'Huỷ', style: 'cancel' },
+      {
+        text: 'Xóa bản sao',
+        style: 'destructive',
+        onPress: () => void run(async () => {
+          await removeICloudRecoveryKey();
+          setSaved(false);
+        }, 'Không thể xóa bản sao khóa. Hãy thử lại.'),
+      },
+    ],
+  );
+
+  return (
+    <Section t={t} title="Khôi phục khóa">
+      <Row t={t} icon="icloud" label="iCloud Keychain" />
+      <Text style={[s.hint, { color: t.muted }]}>
+        {saved
+          ? 'Đã lưu khóa trên iPhone này. Để khôi phục trên iPhone khác, hãy bật đồng bộ iCloud Keychain trên cả hai máy và dùng cùng Apple Account.'
+          : 'Lưu khóa mã hóa vào iCloud Keychain để mở ghi chú trên iPhone khác mà không cần nhập lại mã bảo mật.'}
+      </Text>
+      <ErrorText>{error}</ErrorText>
+      <Button
+        variant="secondary"
+        title={saved === null ? 'Kiểm tra lại' : saved ? 'Xóa bản sao khóa' : 'Lưu khóa vào iCloud Keychain'}
+        loading={busy}
+        onPress={saved === null ? refresh : saved ? disable : enable}
+      />
+    </Section>
   );
 }
 

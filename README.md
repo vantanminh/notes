@@ -32,7 +32,8 @@ server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Se
   - Lộ riêng D1 không đủ để dò PIN (cần thêm secret `KEY_PEPPER` của Worker).
   - Dò online bị khoá luỹ tiến sau 5 lần sai (1, 2, 4… phút, tối đa 24h).
   - Giới hạn: người vận hành có cả D1 lẫn `KEY_PEPPER` vẫn có thể dò 10^6 PIN offline. Đây là đánh đổi của PIN 6 số.
-- Quên PIN = không khôi phục được; app có tuỳ chọn xoá toàn bộ dữ liệu để tạo lại.
+- Trên iPhone, có thể vào **Cài đặt → Khôi phục khóa** và xác nhận PIN để lưu một bản sao MK trong iCloud Keychain. Sau khi đăng nhập cùng tài khoản Dymini Notes trên iPhone khác, chọn **Khôi phục bằng iCloud Keychain**. Hai máy cần dùng cùng Apple Account và bật đồng bộ iCloud Keychain. Web mở khóa bằng PIN.
+- Có thể xóa bản sao iCloud trong Cài đặt. Đăng xuất chỉ xóa khóa cục bộ. Nếu quên PIN và không có bản sao dùng được, app có tùy chọn xóa toàn bộ dữ liệu để tạo lại.
 - Khoá từng ghi chú bằng mật khẩu riêng: khoá = `HKDF(scrypt(mật khẩu, salt, N=2^11) ‖ MK)` — scrypt nhẹ để mở nhanh trên điện thoại, nhưng dò mật khẩu vẫn cần MK (chỉ có trong Keychain). Mở một lần thì giữ mở đến khi app vào nền. Chỉ tiêu đề hiện trong danh sách; ảnh/tệp vẫn chỉ mã hoá bằng MK.
 
 ## Chống lạm dụng

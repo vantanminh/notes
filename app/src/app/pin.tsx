@@ -7,6 +7,7 @@ import { Api, ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { createKeyBundle, derivePin, unwrapMasterKey } from '@/lib/crypto';
 import { errorMessage } from '@/lib/errors';
+import { removePreviousICloudRecoveryKey, restoreICloudRecoveryKey, supportsICloudRecovery } from '@/lib/icloudRecovery';
 import { useTheme } from '@/lib/theme';
 
 type Mode = { kind: 'loading' } | { kind: 'create'; serverShare: string } | { kind: 'unlock'; salt: string } | { kind: 'error' };
@@ -27,6 +28,7 @@ export default function Pin() {
   const [pin, setPin] = useState('');
   const [first, setFirst] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const [error, setError] = useState('');
   const [lockedUntil, setLockedUntil] = useState(0);
   const [now, setNow] = useState(() => Date.now());
@@ -113,9 +115,23 @@ export default function Pin() {
     }
   };
 
+  const restore = async (salt: string) => {
+    setRecovering(true);
+    setError('');
+    try {
+      const key = await restoreICloudRecoveryKey(salt);
+      if (key) await unlock(key);
+      else setError('Chưa thấy bản sao khóa. Hãy kiểm tra iCloud Keychain trên cả hai iPhone, hoặc nhập mã bảo mật.');
+    } catch (e) {
+      setError(e instanceof ApiError ? errorMessage(e) : 'Không thể lấy khóa từ iCloud Keychain. Bạn có thể nhập mã bảo mật.');
+    } finally {
+      setRecovering(false);
+    }
+  };
+
   const onChange = (v: string) => {
     setPin(v);
-    if (v.length < 6) return;
+    if (v.length < 6 || busy || recovering) return;
     if (mode.kind === 'unlock') return void open(v, mode.salt);
     if (mode.kind !== 'create') return;
     if (!first) {
@@ -133,7 +149,9 @@ export default function Pin() {
   const forgot = () =>
     Alert.alert(
       'Quên mã bảo mật?',
-      'Vì ghi chú được mã hoá đầu cuối, không ai có thể khôi phục mã. Bạn có thể xoá toàn bộ ghi chú và tệp để bắt đầu lại với mã mới.',
+      supportsICloudRecovery
+        ? 'Nếu đã lưu khóa vào iCloud Keychain, hãy thử khôi phục trước. Xóa để tạo mã mới sẽ xóa toàn bộ ghi chú và tệp.'
+        : 'Vì ghi chú được mã hoá đầu cuối, không ai có thể khôi phục mã. Bạn có thể xoá toàn bộ ghi chú và tệp để bắt đầu lại với mã mới.',
       [
         { text: 'Huỷ', style: 'cancel' },
         {
@@ -142,6 +160,7 @@ export default function Pin() {
           onPress: async () => {
             try {
               await Api.resetKey();
+              if (mode.kind === 'unlock') void removePreviousICloudRecoveryKey(mode.salt).catch(() => {});
               setError('');
               setPin('');
               reload();
@@ -178,30 +197,39 @@ export default function Pin() {
           <Title>{heading}</Title>
           <Subtitle>{sub}</Subtitle>
           <View style={s.code}>
-            <CodeInput key={`${mode.kind}-${first ? 2 : 1}-${locked}`} value={pin} onChange={onChange} secure disabled={busy || locked} />
+            <CodeInput key={`${mode.kind}-${first ? 2 : 1}-${locked}`} value={pin} onChange={onChange} secure disabled={busy || recovering || locked} />
             {busy ? (
               <View style={s.busy}>
                 <ActivityIndicator />
                 <Text style={{ color: t.muted }}>{creating ? 'Đang tạo khoá mã hoá…' : 'Đang giải mã…'}</Text>
+              </View>
+            ) : recovering ? (
+              <View style={s.busy}>
+                <ActivityIndicator />
+                <Text style={{ color: t.muted }}>Đang tìm khóa trong iCloud Keychain…</Text>
               </View>
             ) : locked ? (
               <View style={s.busy}>
                 <Icon name="hourglass" size={22} color={t.danger} />
                 <Text style={[s.lockText, { color: t.danger }]}>Nhập sai quá nhiều lần.</Text>
                 <Text style={{ color: t.muted }}>Thử lại sau {countdown(lockedUntil - now)}</Text>
+                <ErrorText>{error}</ErrorText>
               </View>
             ) : (
               <ErrorText>{error}</ErrorText>
             )}
           </View>
           {creating && !first && (
-            <Text style={[s.warn, { color: t.muted }]}>Hãy ghi nhớ mã này. Nếu quên, ghi chú không thể khôi phục.</Text>
+            <Text style={[s.warn, { color: t.muted }]}>Hãy ghi nhớ mã này để mở ghi chú trên web hoặc khi cần khôi phục bằng mã.</Text>
           )}
         </View>
       )}
       <View>
-        {mode.kind === 'unlock' && <Button variant="plain" title="Quên mã?" onPress={forgot} />}
-        <Button variant="plain" title={email ? `Đăng xuất (${email})` : 'Đăng xuất'} onPress={signOut} />
+        {mode.kind === 'unlock' && supportsICloudRecovery && (
+          <Button variant="secondary" title="Khôi phục bằng iCloud Keychain" disabled={busy || recovering} onPress={() => void restore(mode.salt)} />
+        )}
+        {mode.kind === 'unlock' && <Button variant="plain" title="Quên mã?" disabled={busy || recovering} onPress={forgot} />}
+        <Button variant="plain" title={email ? `Đăng xuất (${email})` : 'Đăng xuất'} disabled={busy || recovering} onPress={signOut} />
       </View>
     </Screen>
   );
