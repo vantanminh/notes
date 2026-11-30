@@ -3,13 +3,14 @@ import { useMemo, useState, useSyncExternalStore } from 'react';
 import { ActionSheetIOS, Alert, FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FolderColumn, FolderDrawer, SIDEBAR_MIN_WIDTH } from '@/components/FolderSidebar';
+import { LockedFolder } from '@/components/LockedNote';
 import { Icon } from '@/components/ui';
 import { Api, ApiError } from '@/lib/api';
 import { FolderJobs, newId, Notes, type Note } from '@/lib/db';
 import { newEditHolder, registerEdit, releaseEdit } from '@/lib/editSession';
 import { errorMessage } from '@/lib/errors';
 import { chooseNoteFolder, folders } from '@/lib/folders';
-import { noteFolder, sortedFolders, UNFILED, type Folder } from '@/lib/folderStore';
+import { FolderError, noteFolder, sortedFolders, UNFILED, type Folder } from '@/lib/folderStore';
 import { promptText } from '@/lib/prompt';
 import { formatDate } from '@/lib/format';
 import { lockWithPassword } from '@/lib/noteLock';
@@ -23,34 +24,56 @@ export default function NotesList() {
   const notes = useNotes();
   const sync = useSyncState();
   const [query, setQuery] = useState('');
+  const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const folderIndex = useSyncExternalStore(folders.subscribe, folders.snapshot);
   const [filter, setFilter] = useState('');
   const activeFolder = folderIndex.folders.find((folder) => folder.id === filter);
+  const scopeLocked = folders.isLocked(activeFolder);
+  const ready = folders.isReady();
   const scope = activeFolder?.id ?? (filter === UNFILED ? UNFILED : '');
   const orderedFolders = useMemo(() => sortedFolders(folderIndex), [folderIndex]);
   const [drawer, setDrawer] = useState(false);
   const wide = useWindowDimensions().width >= SIDEBAR_MIN_WIDTH;
+  const available = useMemo(() => {
+    if (!ready) return [];
+    const closed = new Set(folderIndex.folders.filter(folders.isLocked).map((folder) => folder.id));
+    if (!closed.size) return notes;
+    const pending = FolderJobs.pendingAssignments();
+    return notes.filter((note) => {
+      const folder = noteFolder(folderIndex, note.id);
+      return !closed.has(folder === UNFILED ? pending.get(note.id) ?? folder : folder);
+    });
+  }, [notes, folderIndex, ready]);
   const counts = useMemo(() => {
     const result = new Map<string, number>();
-    for (const n of notes) {
+    for (const n of available) {
       const folder = noteFolder(folderIndex, n.id);
       result.set(folder, (result.get(folder) ?? 0) + 1);
     }
     return result;
-  }, [notes, folderIndex]);
+  }, [available, folderIndex]);
   const scopeName = activeFolder?.name ?? (scope === UNFILED ? 'Chưa phân loại' : 'Notes');
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return notes.filter((n) => (!scope || noteFolder(folderIndex, n.id) === scope) &&
+    return available.filter((n) => (!scope || noteFolder(folderIndex, n.id) === scope) &&
       (!q || (n.locked ? n.title : n.body).toLowerCase().includes(q) || n.files.some((f) => f.name.toLowerCase().includes(q))));
-  }, [notes, query, folderIndex, scope]);
+  }, [available, query, folderIndex, scope]);
 
-  const create = () => {
-    const id = Notes.create();
-    if (activeFolder) FolderJobs.queue(id, activeFolder.id);
-    router.push({ pathname: '/note/[id]', params: { id, isNew: '1' } });
+  const create = async () => {
+    if (creating) return;
+    setCreating(true);
+    const id = newId();
+    try {
+      if (activeFolder) await folders.move(id, activeFolder.id);
+      Notes.create(id);
+      router.push({ pathname: '/note/[id]', params: { id, isNew: '1' } });
+    } catch (error) {
+      Alert.alert(errorMessage(error));
+    } finally {
+      setCreating(false);
+    }
   };
 
   const nameFolder = async (existing?: Folder) => {
@@ -65,19 +88,45 @@ export default function NotesList() {
     }
   };
 
-  const manageFolder = (folder: Folder) => ActionSheetIOS.showActionSheetWithOptions(
-    { title: folder.name, options: ['Đổi tên', 'Xóa thư mục', 'Hủy'], cancelButtonIndex: 2, destructiveButtonIndex: 1 },
-    (index) => {
-      if (index === 0) void nameFolder(folder);
-      if (index === 1) Alert.alert('Xóa thư mục?', 'Ghi chú trong thư mục sẽ chuyển về Chưa phân loại.', [
-        { text: 'Hủy', style: 'cancel' },
-        { text: 'Xóa thư mục', style: 'destructive', onPress: () => {
-          void folders.deleteFolder(folder.id).then(() => setFilter((current) => current === folder.id ? '' : current))
-            .catch((error) => Alert.alert(errorMessage(error)));
-        } },
-      ]);
-    },
-  );
+  const changeFolderPassword = async (folder: Folder) => {
+    const password = await promptText(folder.lock ? 'Bỏ mật khẩu thư mục' : 'Khoá thư mục',
+      folder.lock ? folder.name : 'Mật khẩu ẩn ghi chú trong ứng dụng. Nội dung vẫn dùng khoá mã hoá của tài khoản.');
+    if (!password) return;
+    try {
+      if (folder.lock) {
+        await folders.unprotect(folder, password);
+        return;
+      }
+      const again = await promptText('Nhập lại mật khẩu');
+      if (again === null) return;
+      if (password !== again) return Alert.alert('Mật khẩu không khớp', 'Hãy thử lại.');
+      await folders.protect(folder.id, password);
+      setFilter(folder.id);
+    } catch (error) {
+      Alert.alert(errorMessage(error));
+    }
+  };
+
+  const manageFolder = (folder: Folder) => {
+    const locked = folders.isLocked(folder);
+    const options = ['Đổi tên', folder.lock ? 'Bỏ mật khẩu' : 'Khoá thư mục',
+      ...(folder.lock && !locked ? ['Khoá lại ngay'] : []), ...(!locked ? ['Xóa thư mục'] : []), 'Hủy'];
+    ActionSheetIOS.showActionSheetWithOptions(
+      { title: folder.name, options, cancelButtonIndex: options.length - 1, destructiveButtonIndex: locked ? undefined : options.indexOf('Xóa thư mục') },
+      (index) => {
+        if (index === 0) void nameFolder(folder);
+        if (index === 1) void changeFolderPassword(folder);
+        if (options[index] === 'Khoá lại ngay') folders.relock(folder.id);
+        if (options[index] === 'Xóa thư mục') Alert.alert('Xóa thư mục?', 'Ghi chú trong thư mục sẽ chuyển về Chưa phân loại.', [
+          { text: 'Hủy', style: 'cancel' },
+          { text: 'Xóa thư mục', style: 'destructive', onPress: () => {
+            void folders.deleteFolder(folder.id).then(() => setFilter((current) => current === folder.id ? '' : current))
+              .catch((error) => Alert.alert(errorMessage(error)));
+          } },
+        ]);
+      },
+    );
+  };
 
   type Change = { kind: 'pin' } | { kind: 'remove' } | { kind: 'lock'; password: string };
   const updateNote = async (id: string, change: Change) => {
@@ -89,13 +138,14 @@ export default function NotesList() {
       acquired = true;
       registerEdit(id, holder);
       if (lease.change) applyEditSnapshot(lease.change);
+      if (folders.lockedFolderFor(id, FolderJobs.pending(id))) throw new FolderError('folder_locked');
       const note = Notes.get(id);
       if (!note) return;
       if (remove) Notes.remove(id);
       else if (change.kind === 'pin') Notes.update(id, { pinned: !note.pinned });
       else if (!note.locked) Notes.update(id, { body: '', locked: (await lockWithPassword(id, change.password, note.body)).box });
       await flushEdits();
-      if (remove && !Notes.raw(id)) void folders.move(id, UNFILED).catch(() => {});
+      if (remove && !Notes.raw(id)) void folders.forgetNote(id).catch(() => {});
     } catch (e) {
       if (e instanceof ApiError && e.code === 'note_editing') {
         Alert.alert('Ghi chú đang được chỉnh sửa', 'Hãy thoát ghi chú trên thiết bị kia trước.', [
@@ -140,11 +190,11 @@ export default function NotesList() {
   };
 
   const sidebarProps = {
-    folders: orderedFolders, counts, total: notes.length, selected: scope,
+    folders: orderedFolders, counts, total: available.length, selected: scope,
     onSelect: setFilter, onCreate: () => void nameFolder(), onManage: manageFolder,
   };
 
-  const list = (
+  const list = scopeLocked && activeFolder ? <LockedFolder folder={activeFolder} /> : (
     <FlatList
       data={shown}
       keyExtractor={(n) => n.id}
@@ -167,7 +217,7 @@ export default function NotesList() {
       ListEmptyComponent={
         <View style={s.empty}>
           <Icon name={query ? 'magnifyingglass' : 'note.text'} size={40} color={t.muted} />
-          <Text style={[s.emptyText, { color: t.muted }]}>{query ? 'Không tìm thấy ghi chú' : scope ? 'Thư mục này chưa có ghi chú.' : 'Chưa có ghi chú nào.\nNhấn nút bút ở dưới để bắt đầu viết.'}</Text>
+          <Text style={[s.emptyText, { color: t.muted }]}>{!ready ? 'Đang chờ đồng bộ thư mục.' : query ? 'Không tìm thấy ghi chú' : scope ? 'Thư mục này chưa có ghi chú.' : 'Chưa có ghi chú nào.\nNhấn nút bút ở dưới để bắt đầu viết.'}</Text>
         </View>
       }
       renderItem={({ item: n }) => (
@@ -210,7 +260,7 @@ export default function NotesList() {
       <Stack.Toolbar placement="bottom">
         <Stack.Toolbar.SearchBarSlot />
         <Stack.Toolbar.Spacer />
-        <Stack.Toolbar.Button icon="square.and.pencil" onPress={create} />
+        <Stack.Toolbar.Button icon="square.and.pencil" disabled={!ready || scopeLocked || creating} onPress={() => void create()} />
       </Stack.Toolbar>
       {wide ? (
         <View style={s.split}>

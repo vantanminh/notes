@@ -14,6 +14,7 @@ const mk = () => {
   return masterKey;
 };
 export const folders = createFolderStore({
+  masterKey: mk,
   pull: Api.pullFolders,
   push: Api.pushFolders,
   open: (data, aad) => openJSON(mk(), data, aad),

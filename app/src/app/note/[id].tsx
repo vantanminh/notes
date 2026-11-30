@@ -8,21 +8,20 @@ import {
   type EditorBridgeOptions,
 } from '@10play/tentap-editor';
 import { router, Stack, useLocalSearchParams, usePreventRemove } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActionSheetIOS, ActivityIndicator, Alert, AppState, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { editorCss } from '@/components/editorCss';
 import { FormatBar } from '@/components/FormatBar';
-import { LockedNote } from '@/components/LockedNote';
+import { LockedFolder, LockedNote } from '@/components/LockedNote';
 import { Icon } from '@/components/ui';
 import { Api, ApiError } from '@/lib/api';
-import { FileJobs, Notes, type FileRef, type Note } from '@/lib/db';
+import { FileJobs, FolderJobs, Notes, type FileRef, type Note } from '@/lib/db';
 import { newEditHolder, registerEdit, releaseEdit, RENEW_EDIT_MS } from '@/lib/editSession';
 import { errorMessage } from '@/lib/errors';
 import { notesChanged } from '@/lib/events';
 import { dataUri, FileTooLargeError, pickDocument, pickImage, previewFile } from '@/lib/files';
 import { chooseNoteFolder, folders } from '@/lib/folders';
-import { UNFILED } from '@/lib/folderStore';
 import { formatBytes } from '@/lib/format';
 import { htmlToMd, imageIds, mdToHtml } from '@/lib/markdown';
 import { lockWithPassword, sealBody, unlockFromSession, type NoteKey } from '@/lib/noteLock';
@@ -65,6 +64,9 @@ async function loadNote(id: string, unlocked: Unlocked | null): Promise<Loaded |
 export default function NoteScreen() {
   const { id, isNew } = useLocalSearchParams<{ id: string; isNew?: string }>();
   const t = useTheme();
+  useSyncExternalStore(folders.subscribe, folders.snapshot);
+  const ready = folders.isReady();
+  const lockedFolder = folders.lockedFolderFor(id, FolderJobs.pending(id));
   const [snapshot, setSnapshot] = useState(() => Notes.get(id));
   const [unlockRevision, setUnlockRevision] = useState(0);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -77,14 +79,14 @@ export default function NoteScreen() {
   }), [id]);
 
   useEffect(() => {
-    if (!snapshot || needsPassword) return;
+    if (!snapshot || needsPassword || lockedFolder || !ready) return;
     let alive = true;
     const current = snapshot.locked ? unlockFromSession(id, snapshot.locked) : null;
     void loadNote(id, current).then((value) => {
       if (alive && !editing.current) setLoaded(value);
     });
     return () => { alive = false; };
-  }, [id, snapshot, needsPassword, unlockRevision]);
+  }, [id, snapshot, needsPassword, unlockRevision, lockedFolder, ready]);
 
   if (!snapshot)
     return (
@@ -92,30 +94,35 @@ export default function NoteScreen() {
         <Text style={{ color: t.muted }}>Ghi chú này đã bị xoá.</Text>
       </View>
     );
-  if (needsPassword) return <LockedNote noteId={id} box={snapshot.locked!} onUnlocked={() => setUnlockRevision((n) => n + 1)} />;
-  if (!loaded)
+  if (lockedFolder && !loaded) return <LockedFolder folder={lockedFolder} />;
+  if (needsPassword && !lockedFolder) return <LockedNote noteId={id} box={snapshot.locked!} onUnlocked={() => setUnlockRevision((n) => n + 1)} />;
+  if (!ready || !loaded)
     return (
       <View style={[s.center, { backgroundColor: t.bg }]}>
         <ActivityIndicator />
       </View>
     );
   return (
-    <Editor
-      key={loaded.note.id}
-      {...loaded}
-      isNew={isNew === '1'}
-      t={t}
-      onSession={(active) => {
-        editing.current = active;
-        if (!active) setSnapshot(Notes.get(id));
-      }}
-    />
+    <>
+      {lockedFolder && <LockedFolder folder={lockedFolder} />}
+      <Editor
+        key={loaded.note.id}
+        {...loaded}
+        isNew={isNew === '1'}
+        t={t}
+        hidden={!!lockedFolder}
+        onSession={(active) => {
+          editing.current = active;
+          if (!active) setSnapshot(Notes.get(id));
+        }}
+      />
+    </>
   );
 }
 
-type EditorProps = Loaded & { isNew: boolean; t: Theme; onSession: (active: boolean) => void };
+type EditorProps = Loaded & { isNew: boolean; hidden: boolean; t: Theme; onSession: (active: boolean) => void };
 
-function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorProps) {
+function Editor({ note, body, html, srcToId, nk, isNew, hidden, t, onSession }: EditorProps) {
   const insets = useSafeAreaInsets();
   const [files, setFiles] = useState<FileRef[]>(note.files);
   const [pinned, setPinned] = useState(note.pinned);
@@ -194,7 +201,7 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
   };
 
   const start = async () => {
-    if (phaseRef.current !== 'read') return;
+    if (hidden || phaseRef.current !== 'read') return;
     changePhase('starting');
     onSession(true);
     const holder = newEditHolder();
@@ -202,7 +209,7 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
     try {
       const lease = await Api.acquireEdit(note.id, holder);
       acquired = true;
-      if (!mounted.current || AppState.currentState === 'background') return;
+      if (!mounted.current || AppState.currentState === 'background' || folders.lockedFolderFor(note.id, FolderJobs.pending(note.id))) return;
       if (lease.change) applyEditSnapshot(lease.change);
       const latest = Notes.get(note.id);
       if (!latest) return;
@@ -261,11 +268,11 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
             dropped.forEach((f) => FileJobs.add(f.id, 'delete'));
             Notes.update(note.id, { files: cur.files.filter((f) => !dropped.includes(f)) });
           }
-          if (isNew) Notes.discardIfEmpty(note.id);
+          if (isNew && Notes.discardIfEmpty(note.id)) void folders.forgetNote(note.id).catch(() => {});
         }
         await flushEdits();
         const row = Notes.raw(note.id);
-        if (deleted.current && !row) void folders.move(note.id, UNFILED).catch(() => {});
+        if (deleted.current && !row) void folders.forgetNote(note.id).catch(() => {});
         if (row && row.rev > row.synced_rev && !background && Date.now() < active.expiresAt) {
           Alert.alert('Chưa đồng bộ được ghi chú', 'Thay đổi đã được lưu trên iPhone. Hãy thử bấm Xong lần nữa.');
           changePhase('edit');
@@ -295,6 +302,9 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
   const actions = useRef({ start, finish });
   useEffect(() => { actions.current = { start, finish }; });
   useEffect(() => {
+    if (hidden) void actions.current.finish(false, true);
+  }, [hidden]);
+  useEffect(() => {
     if (isNew) void actions.current.start();
     mounted.current = true;
     const subscription = AppState.addEventListener('change', (state) => {
@@ -307,7 +317,7 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
       if (saveTimer.current) clearTimeout(saveTimer.current);
       const active = session.current;
       if (active) void releaseEdit(note.id, active.holder).catch(() => {});
-      if (isNew) Notes.discardIfEmpty(note.id);
+      if (isNew && Notes.discardIfEmpty(note.id)) void folders.forgetNote(note.id).catch(() => {});
     };
   }, [isNew, note.id]);
 
@@ -480,8 +490,8 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
   const attachments = useMemo(() => files.filter((f) => f.kind === 'file'), [files]);
 
   return (
-    <View style={{ flex: 1, backgroundColor: t.bg }}>
-      <Stack.Toolbar placement="right">
+    <View style={{ flex: 1, backgroundColor: t.bg, display: hidden ? 'none' : 'flex' }}>
+      {!hidden && <Stack.Toolbar placement="right">
         {phase === 'edit' && <Stack.Toolbar.Button onPress={() => void finish()}>Xong</Stack.Toolbar.Button>}
         {phase === 'read' && (!isNew || (Notes.raw(note.id)?.version ?? 0) > 0) && (
           <Stack.Toolbar.Button icon="folder" onPress={() => chooseNoteFolder(note.id)}>Chuyển thư mục</Stack.Toolbar.Button>
@@ -500,7 +510,7 @@ function Editor({ note, body, html, srcToId, nk, isNew, t, onSession }: EditorPr
             </Stack.Toolbar.MenuAction>
           </Stack.Toolbar.Menu>
         )}
-      </Stack.Toolbar>
+      </Stack.Toolbar>}
       {releaseRequested && phase !== 'read' && (
         <Text style={[s.notice, { color: t.text, backgroundColor: t.surface }]}>
           Thiết bị khác yêu cầu bạn thoát ghi chú. Bấm Xong để lưu và nhường quyền chỉnh sửa.

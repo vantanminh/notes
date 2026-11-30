@@ -93,8 +93,7 @@ export const Notes = {
     return r ? toNote(r) : null;
   },
   raw: (id: string) => db.getFirstSync<Row>('SELECT * FROM notes WHERE id = ?', id),
-  create(): string {
-    const id = newId();
+  create(id = newId()): string {
     const now = Date.now();
     db.runSync('INSERT INTO notes (id, created_at, updated_at, rev) VALUES (?, ?, ?, 0)', id, now, now);
     return id;
@@ -132,10 +131,13 @@ export const Notes = {
   /** A note created but left empty is discarded instead of synced. */
   discardIfEmpty(id: string) {
     const cur = db.getFirstSync<Row>('SELECT * FROM notes WHERE id = ?', id);
-    if (cur && !cur.deleted && !cur.locked && !cur.body.trim() && cur.files === '[]') this.remove(id);
+    if (!cur || cur.deleted || cur.locked || cur.body.trim() || cur.files !== '[]') return false;
+    this.remove(id);
+    return cur.version === 0;
   },
   dirty: (limit: number, skip: Set<string>) =>
-    db.getAllSync<Row>('SELECT * FROM notes WHERE rev > synced_rev AND id NOT IN (SELECT value FROM json_each(?)) LIMIT ?', JSON.stringify([...skip]), limit),
+    db.getAllSync<Row>(`SELECT * FROM notes WHERE rev > synced_rev AND id NOT IN (SELECT value FROM json_each(?))
+      AND (version > 0 OR id NOT IN (SELECT note_id FROM folder_jobs)) LIMIT ?`, JSON.stringify([...skip]), limit),
   dirtyCount: () => db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM notes WHERE rev > synced_rev')?.n ?? 0,
   markSynced(id: string, version: number, rev: number, hash: string | null) {
     db.runSync('UPDATE notes SET version = ?, synced_rev = MAX(synced_rev, ?), synced_hash = ? WHERE id = ?', version, rev, hash, id);
@@ -162,27 +164,29 @@ export const Notes = {
       );
   },
   /** Keeps a local edit that lost a conflict as a separate note so nothing is ever lost. */
-  forkLocal(id: string) {
+  forkLocal(id: string, folderId?: string) {
     const cur = db.getFirstSync<Row>('SELECT * FROM notes WHERE id = ?', id);
     if (!cur || cur.deleted) return;
-    db.runSync(
-      'INSERT INTO notes (id, body, files, pinned, created_at, updated_at, locked, rev) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
-      newId(),
-      cur.body,
-      cur.files,
-      cur.pinned,
-      cur.created_at,
-      Date.now(),
-      cur.locked,
-    );
+    const copyId = newId();
+    db.withTransactionSync(() => {
+      db.runSync(
+        'INSERT INTO notes (id, body, files, pinned, created_at, updated_at, locked, rev) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+        copyId, cur.body, cur.files, cur.pinned, cur.created_at, Date.now(), cur.locked,
+      );
+      if (folderId) FolderJobs.queue(copyId, folderId);
+    });
   },
 };
 
 export const FolderJobs = {
+  pending: (noteId: string) =>
+    db.getFirstSync<{ folder_id: string }>('SELECT folder_id FROM folder_jobs WHERE note_id = ?', noteId)?.folder_id,
+  pendingAssignments: () => new Map(db.getAllSync<{ note_id: string; folder_id: string }>('SELECT * FROM folder_jobs')
+    .map(({ note_id, folder_id }) => [note_id, folder_id])),
   queue: (noteId: string, folderId: string) =>
     db.runSync('INSERT OR REPLACE INTO folder_jobs (note_id, folder_id) VALUES (?, ?)', noteId, folderId),
   ready: () => db.getAllSync<{ note_id: string; folder_id: string }>(
-    'SELECT folder_jobs.* FROM folder_jobs JOIN notes ON notes.id = folder_jobs.note_id WHERE notes.version > 0 AND notes.deleted = 0',
+    'SELECT folder_jobs.* FROM folder_jobs JOIN notes ON notes.id = folder_jobs.note_id WHERE (notes.version > 0 OR notes.rev > 0) AND notes.deleted = 0',
   ),
   done: (noteId: string, folderId: string) => db.runSync('DELETE FROM folder_jobs WHERE note_id = ? AND folder_id = ?', noteId, folderId),
 };

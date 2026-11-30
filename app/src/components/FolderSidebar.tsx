@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { SFSymbol } from 'expo-symbols';
 import { Icon } from '@/components/ui';
 import { UNFILED, type Folder } from '@/lib/folderStore';
+import { folders as folderStore } from '@/lib/folders';
 import { useTheme } from '@/lib/theme';
 
 type ListProps = {
@@ -29,14 +30,14 @@ function FolderList({ folders, counts, total, selected, onSelect, onCreate, onMa
         key={id || 'all'}
         accessibilityRole="button"
         accessibilityState={{ selected: on }}
-        accessibilityHint={folder ? 'Nhấn giữ để đổi tên hoặc xoá' : undefined}
+        accessibilityHint={folder ? 'Nhấn giữ để mở tuỳ chọn thư mục' : undefined}
         onPress={() => onSelect(id)}
         onLongPress={folder ? () => onManage(folder) : undefined}
         style={({ pressed }) => [s.row, { backgroundColor: on ? t.bg : pressed ? t.border : 'transparent' }]}
       >
         <Icon name={icon} size={19} color={t.accent} />
         <Text numberOfLines={1} style={[s.name, { color: t.text, fontWeight: on ? '600' : '400' }]}>{name}</Text>
-        <Text style={[s.count, { color: t.muted }]}>{count}</Text>
+        {!folderStore.isLocked(folder) && <Text style={[s.count, { color: t.muted }]}>{count}</Text>}
         {folder && (
           <Pressable accessibilityRole="button" accessibilityLabel={`Tuỳ chọn thư mục ${folder.name}`} hitSlop={8} onPress={() => onManage(folder)} style={s.more}>
             <Icon name="ellipsis" size={15} color={t.muted} />
@@ -55,7 +56,8 @@ function FolderList({ folders, counts, total, selected, onSelect, onCreate, onMa
       {row('', 'Tất cả ghi chú', 'note.text', total)}
       {row(UNFILED, 'Chưa phân loại', 'tray', counts.get(UNFILED) ?? 0)}
       {folders.length > 0 && <View style={[s.sep, { backgroundColor: t.border }]} />}
-      {folders.map((folder) => row(folder.id, folder.name, 'folder', counts.get(folder.id) ?? 0, folder))}
+      {folders.map((folder) => row(folder.id, folder.name, folderStore.isLocked(folder) ? 'lock.fill' : folder.lock ? 'lock.open' : 'folder',
+        counts.get(folder.id) ?? 0, folder))}
       <Pressable accessibilityRole="button" onPress={onCreate} style={({ pressed }) => [s.row, { opacity: pressed ? 0.5 : 1 }]}>
         <Icon name="folder.badge.plus" size={19} color={t.accent} />
         <Text style={[s.name, { color: t.accent, fontWeight: '500' }]}>Thư mục mới</Text>

@@ -15,12 +15,15 @@ type Props = {
   open: boolean;
   onSelect: (id: string) => void;
   onClose: () => void;
+  onProtect: (folder: Folder) => void;
+  onRelock: (folder: Folder) => void;
+  onUnprotect: (folder: Folder) => void;
   /** Moves a note dropped on a folder row. */
   onDropNote: (noteId: string, folderId: string) => Promise<void>;
 };
 
 /** Folder column on wide screens; a slide-in drawer on narrow ones. */
-export function FolderSidebar({ items, counts, total, selected, open, onSelect, onClose, onDropNote }: Props) {
+export function FolderSidebar({ items, counts, total, selected, open, onSelect, onClose, onDropNote, onProtect, onRelock, onUnprotect }: Props) {
   const [form, setForm] = useState<{ id: string; create: boolean; name: string } | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
@@ -91,12 +94,12 @@ export function FolderSidebar({ items, counts, total, selected, open, onSelect, 
     },
   });
 
-  const row = (id: string, name: string, icon: IconName, count: number, droppable: boolean) => (
+  const row = (id: string, name: string, icon: IconName, count: number | undefined, droppable: boolean) => (
     <button class={`folder-item${id === selected ? ' on' : ''}${dropTarget === id ? ' drop' : ''}`} aria-current={id === selected ? 'page' : undefined}
       onClick={() => onSelect(id)} {...(droppable ? dropProps(id) : {})}>
       <Icon name={icon} size={18} />
       <span class="folder-name">{name}</span>
-      <span class="folder-count">{count}</span>
+      {count !== undefined && <span class="folder-count">{count}</span>}
     </button>
   );
 
@@ -132,7 +135,8 @@ export function FolderSidebar({ items, counts, total, selected, open, onSelect, 
             <li key={folder.id} class="folder-menu-wrap">
               {form && !form.create && form.id === folder.id ? nameForm : (
                 <>
-                  {row(folder.id, folder.name, 'folder', counts.get(folder.id) ?? 0, true)}
+                  {row(folder.id, folder.name, folders.isLocked(folder) ? 'lock' : folder.lock ? 'unlock' : 'folder',
+                    folders.isLocked(folder) ? undefined : counts.get(folder.id) ?? 0, !folders.isLocked(folder))}
                   <button class="folder-more" aria-label={`Tuỳ chọn thư mục ${folder.name}`} title="Tuỳ chọn" aria-haspopup="menu"
                     aria-expanded={menu === folder.id} onClick={() => setMenu(menu === folder.id ? null : folder.id)}>
                     <Icon name="more" size={16} />
@@ -146,7 +150,16 @@ export function FolderSidebar({ items, counts, total, selected, open, onSelect, 
                       }}>
                         <Icon name="edit" size={16} /> Đổi tên
                       </button>
-                      <button role="menuitem" class="danger" onClick={() => remove(folder)}>
+                      {!folder.lock && <button role="menuitem" onClick={() => { setMenu(null); onProtect(folder); }}>
+                        <Icon name="padlock" size={16} /> Khoá thư mục
+                      </button>}
+                      {folder.lock && !folders.isLocked(folder) && <button role="menuitem" onClick={() => { setMenu(null); onRelock(folder); }}>
+                        <Icon name="lock" size={16} /> Khoá lại ngay
+                      </button>}
+                      {folder.lock && <button role="menuitem" onClick={() => { setMenu(null); onUnprotect(folder); }}>
+                        <Icon name="unlock" size={16} /> Bỏ mật khẩu
+                      </button>}
+                      <button role="menuitem" class="danger" disabled={folders.isLocked(folder)} onClick={() => remove(folder)}>
                         <Icon name="trash" size={16} /> Xoá thư mục
                       </button>
                     </div>

@@ -2,8 +2,25 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, StyleSheet, Text, View } from 'react-native';
 import { Button, ErrorText, Icon, Input } from '@/components/ui';
 import type { LockBox } from '@/lib/db';
+import type { Folder } from '@/lib/folderStore';
+import { requestFolderUnlock } from '@/lib/folders';
 import { unlockWithPassword, type NoteKey } from '@/lib/noteLock';
 import { useTheme } from '@/lib/theme';
+
+export function LockedFolder({ folder }: { folder: Folder }) {
+  const t = useTheme();
+  return (
+    <View style={[s.wrap, { backgroundColor: t.bg }]}>
+      <View style={[s.badge, { backgroundColor: t.surface }]}>
+        <Icon name="lock.fill" size={26} color={t.accent} />
+      </View>
+      <Text style={[s.title, { color: t.text }]}>Thư mục đã khoá</Text>
+      <View style={s.form}>
+        <Button title="Mở khoá" onPress={() => void requestFolderUnlock(folder)} />
+      </View>
+    </View>
+  );
+}
 
 export function LockedNote({ noteId, box, onUnlocked }: { noteId: string; box: LockBox; onUnlocked: (u: { body: string; nk: NoteKey }) => void }) {
   const t = useTheme();

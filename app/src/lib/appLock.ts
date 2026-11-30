@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { useSyncExternalStore } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import { b64u, derivePasswordKeyV2, newSalt } from './crypto';
+import { folders } from './folders';
 import { getMasterKey } from './keyring';
 import { clearNoteKeys } from './noteLock';
 
@@ -153,6 +154,7 @@ export async function withoutAppLock<T>(task: () => Promise<T>): Promise<T> {
 }
 
 const onAppState = (next: AppStateStatus) => {
+  if (next === 'background' && !paused) folders.clearUnlocks();
   const config = state.config;
   if (!config) return;
   if (next === 'active') {

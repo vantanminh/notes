@@ -1,4 +1,4 @@
-import { FolderError, noteFolder, sortedFolders, UNFILED } from '@shared/folders';
+import { noteFolder, sortedFolders, UNFILED, type Folder } from '@shared/folders';
 import { lazy, Suspense, useSyncExternalStore } from 'preact/compat';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -11,6 +11,7 @@ import { allNotes, folders, getNote, matchesLock, newId, openLocked, readLocked,
 
 const NoteEditor = lazy(() => import('./NoteEditor').then((module) => ({ default: module.NoteEditor })));
 const POLL_MS = 30000;
+type FolderPassword = { folder: Folder; action: 'protect' | 'unlock' | 'unprotect' };
 
 const formatDate = (ts: number) => {
   const d = new Date(ts);
@@ -28,37 +29,29 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   const [filter, setFilter] = useState('');
   const [folderError, setFolderError] = useState('');
   const [foldersOpen, setFoldersOpen] = useState(false);
-  const scope = filter === UNFILED || folderIndex.folders.some((folder) => folder.id === filter) ? filter : '';
+  const [folderPassword, setFolderPassword] = useState<FolderPassword | null>(null);
+  const activeFolder = folderIndex.folders.find((folder) => folder.id === filter);
+  const scope = activeFolder?.id ?? (filter === UNFILED ? UNFILED : '');
+  const scopeLocked = folders.isLocked(activeFolder);
+  const ready = folders.isReady();
   const options = useMemo(() => sortedFolders(folderIndex), [folderIndex]);
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<Note | null>(null);
   const leave = useRef<(() => Promise<boolean>) | null>(null);
   const leaving = useRef(false);
-  const placements = useRef(new Map<string, string>());
-  const placing = useRef(new Set<string>());
-  const placeNewNotes = () => {
-    for (const [id, folder] of placements.current) {
-      if (!getNote(id) || placing.current.has(id)) continue;
-      placing.current.add(id);
-      void folders.move(id, folder, true).then(() => {
-        placements.current.delete(id);
-      }).catch((e) => {
-        if (e instanceof FolderError && e.code === 'folder_missing') placements.current.delete(id);
-        setFolderError(errorMessage(e));
-      }).finally(() => placing.current.delete(id));
+  const forgetEmptyDraft = () => {
+    if (draft && !getNote(draft.id) && noteFolder(folderIndex, draft.id) !== UNFILED) {
+      return folders.forgetNote(draft.id).catch(() => {});
     }
   };
-  const updateNotes = () => {
-    setNotes(allNotes());
-    placeNewNotes();
-  };
+  const updateNotes = () => setNotes(allNotes());
 
-  const afterLeave = async (action: () => void) => {
+  const afterLeave = async (action: () => void | Promise<void>) => {
     if (leaving.current) return;
     leaving.current = true;
     try {
-      if (!leave.current || await leave.current()) action();
+      if (!leave.current || await leave.current()) await action();
     } finally {
       leaving.current = false;
     }
@@ -66,16 +59,22 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   const select = (id: string | null) => {
     if (id === selected) return;
     void afterLeave(() => {
-      if (draft && !getNote(draft.id)) placements.current.delete(draft.id);
+      void forgetEmptyDraft();
       setDraft(null);
       setSelected(id);
     });
   };
-  const create = () => void afterLeave(() => {
+  const create = () => void afterLeave(async () => {
     const now = Date.now();
     const note = { id: newId(), body: '', files: [], pinned: false, createdAt: now, updatedAt: now };
-    if (draft && !getNote(draft.id)) placements.current.delete(draft.id);
-    if (scope && scope !== UNFILED) placements.current.set(note.id, scope);
+    if (activeFolder) {
+      try {
+        await folders.move(note.id, activeFolder.id);
+      } catch (e) {
+        return setFolderError(errorMessage(e));
+      }
+    }
+    void forgetEmptyDraft();
     setDraft(note);
     setSelected(note.id);
   });
@@ -84,7 +83,7 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
     setFoldersOpen(false);
     if (folder === scope) return;
     void afterLeave(() => {
-      if (draft && !getNote(draft.id)) placements.current.delete(draft.id);
+      void forgetEmptyDraft();
       setFilter(folder);
       setSelected(null);
       setDraft(null);
@@ -98,7 +97,6 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
       void folders.refresh().then(() => {
         if (!alive) return;
         setFolderError('');
-        placeNewNotes();
       }, (e) => { if (alive) setFolderError(errorMessage(e)); });
       try {
         const changed = await refresh();
@@ -123,31 +121,44 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
     };
   }, []);
 
+  const available = useMemo(() => {
+    if (!ready) return [];
+    const closed = new Set(folderIndex.folders.filter(folders.isLocked).map((folder) => folder.id));
+    return notes.filter((note) => !closed.has(noteFolder(folderIndex, note.id)));
+  }, [notes, folderIndex, ready]);
   const shown = useMemo(() => {
+    if (scopeLocked) return [];
     const q = query.trim().toLowerCase();
-    return notes.filter((n) => (!scope || noteFolder(folderIndex, n.id) === scope) &&
+    return available.filter((n) => (!scope || noteFolder(folderIndex, n.id) === scope) &&
       (!q || (n.locked ? n.locked.title : n.body).toLowerCase().includes(q) || n.files.some((f) => f.name.toLowerCase().includes(q))));
-  }, [notes, query, folderIndex, scope]);
+  }, [available, query, folderIndex, scope, scopeLocked]);
   const current = notes.find((n) => n.id === selected) ?? draft;
+  const currentLocked = current && folders.lockedFolderFor(current.id);
+  useEffect(() => {
+    if (currentLocked) void leave.current?.();
+  }, [currentLocked]);
   const counts = useMemo(() => {
     const result = new Map<string, number>();
-    for (const n of notes) {
+    for (const n of available) {
       const folder = noteFolder(folderIndex, n.id);
       result.set(folder, (result.get(folder) ?? 0) + 1);
     }
     return result;
-  }, [notes, folderIndex]);
-  const scopeName = scope === UNFILED ? 'Chưa phân loại' : options.find((folder) => folder.id === scope)?.name ?? 'Notes';
-  const moveNote = async (id: string, destination: string) => {
-    placements.current.delete(id);
-    await folders.move(id, destination);
+  }, [available, folderIndex]);
+  const scopeName = activeFolder?.name ?? (scope === UNFILED ? 'Chưa phân loại' : 'Notes');
+  const askFolderPassword = (folder: Folder, action: FolderPassword['action']) => {
+    setFoldersOpen(false);
+    setFolderPassword({ folder, action });
   };
 
   return (
     <div class={`layout${current ? ' has-note' : ''}`}>
-      <FolderSidebar items={options} counts={counts} total={notes.length} selected={scope} open={foldersOpen}
+      <FolderSidebar items={options} counts={counts} total={available.length} selected={scope} open={foldersOpen}
         onSelect={selectFolder} onClose={() => setFoldersOpen(false)}
-        onDropNote={(id, destination) => (getNote(id) && noteFolder(folderIndex, id) !== destination ? moveNote(id, destination) : Promise.resolve())} />
+        onProtect={(folder) => askFolderPassword(folder, 'protect')}
+        onRelock={(folder) => void afterLeave(() => folders.relock(folder.id))}
+        onUnprotect={(folder) => askFolderPassword(folder, 'unprotect')}
+        onDropNote={(id, destination) => (getNote(id) && noteFolder(folderIndex, id) !== destination ? folders.move(id, destination) : Promise.resolve())} />
       <aside class="sidebar">
         <header class="bar">
           <button class="icon-btn folders-toggle" title="Thư mục" aria-label="Mở danh sách thư mục" aria-expanded={foldersOpen}
@@ -156,23 +167,28 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
           </button>
           <h2 class="list-title">{scopeName}</h2>
           <div class="bar-actions">
-            <button class="icon-btn" title="Ghi chú mới" aria-label="Ghi chú mới" onClick={create}>
+            <button class="icon-btn" title="Ghi chú mới" aria-label="Ghi chú mới" disabled={!ready || scopeLocked} onClick={create}>
               <Icon name="edit" />
             </button>
-            <button class="icon-btn" title={`Đăng xuất (${email})`} aria-label="Đăng xuất" onClick={() => void afterLeave(onSignOut)}>
+            <button class="icon-btn" title={`Đăng xuất (${email})`} aria-label="Đăng xuất" onClick={() => void afterLeave(async () => {
+              await forgetEmptyDraft();
+              onSignOut();
+            })}>
               <Icon name="logout" />
             </button>
           </div>
         </header>
         {folderError && <p class="error small pad" role="alert">{folderError}</p>}
-        <div class="search">
+        {!scopeLocked && <div class="search">
           <Icon name="search" size={16} />
           <input placeholder="Tìm kiếm" value={query} onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
-        </div>
+        </div>}
         {error && <p class="error small pad">{error}</p>}
-        <ul class="list">
-          {loading && <li class="muted pad">Đang tải…</li>}
-          {!loading && !shown.length && <li class="muted pad">{query ? 'Không tìm thấy ghi chú' : scope ? 'Thư mục này chưa có ghi chú' : 'Chưa có ghi chú nào'}</li>}
+        {scopeLocked && activeFolder ? (
+          <FolderLocked onOpen={() => askFolderPassword(activeFolder, 'unlock')} />
+        ) : <ul class="list">
+          {(loading || (!ready && !folderError)) && <li class="muted pad">Đang tải…</li>}
+          {!loading && ready && !shown.length && <li class="muted pad">{query ? 'Không tìm thấy ghi chú' : scope ? 'Thư mục này chưa có ghi chú' : 'Chưa có ghi chú nào'}</li>}
           {shown.map((n) => (
             <li key={n.id}>
               <button class={`item${n.id === selected ? ' on' : ''}`} onClick={() => select(n.id)} draggable={!!getNote(n.id)}
@@ -191,31 +207,66 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
               </button>
             </li>
           ))}
-        </ul>
+        </ul>}
         <footer class="muted small pad">{email}</footer>
       </aside>
       <section class="pane">
         {current ? (
-          <NotePane key={current.id} note={current} isNew={draft?.id === current.id} onBack={() => select(null)} onSaved={updateNotes} leave={leave}
-            onDeleted={() => {
-              placements.current.delete(current.id);
-              setDraft(null);
-              setSelected(null);
-              updateNotes();
-            }}
-            folderControl={getNote(current.id) && options.length > 0 && (
-              <MoveNote key={current.id} options={options} value={noteFolder(folderIndex, current.id)} onMove={(destination) => moveNote(current.id, destination)} />
-            )} />
+          <>
+            {currentLocked && <FolderLocked onOpen={() => askFolderPassword(currentLocked, 'unlock')} onBack={() => select(null)} />}
+            <NotePane key={current.id} note={current} hidden={!!currentLocked} isNew={draft?.id === current.id}
+              onBack={() => select(null)} onSaved={updateNotes} leave={leave}
+              onDeleted={() => {
+                setDraft(null);
+                setSelected(null);
+                updateNotes();
+              }}
+              folderControl={getNote(current.id) && options.length > 0 && (
+                <MoveNote key={current.id} options={options.filter((folder) => !folders.isLocked(folder))}
+                  value={noteFolder(folderIndex, current.id)} onMove={(destination) => folders.move(current.id, destination)} />
+              )} />
+          </>
         ) : (
           <div class="empty muted">Chọn một ghi chú để đọc</div>
         )}
       </section>
+      {folderPassword && <PasswordDialog
+        key={folderPassword.folder.id}
+        mode={folderPassword.action}
+        title={folderPassword.action === 'protect' ? 'Khoá thư mục' : folderPassword.action === 'unlock' ? 'Mở khoá thư mục' : 'Bỏ mật khẩu thư mục'}
+        description={folderPassword.action === 'protect'
+          ? 'Mật khẩu ẩn ghi chú trong ứng dụng. Nội dung vẫn dùng khoá mã hoá của tài khoản.'
+          : folderPassword.folder.name}
+        onClose={() => setFolderPassword(null)}
+        onSubmit={async (password) => {
+          const { folder, action } = folderPassword;
+          if (action === 'protect') {
+            await folders.protect(folder.id, password);
+            selectFolder(folder.id);
+          } else if (action === 'unlock') {
+            await folders.unlock(folder, password);
+          } else {
+            await folders.unprotect(folder, password);
+          }
+        }} />}
     </div>
   );
 }
 
-function NotePane({ note, isNew, onBack, onSaved, onDeleted, leave, folderControl }: {
+function FolderLocked({ onOpen, onBack }: { onOpen: () => void; onBack?: () => void }) {
+  return (
+    <div class="locked stack">
+      <div class="logo"><Icon name="lock" size={26} /></div>
+      <h3>Thư mục đã khoá</h3>
+      <button class="btn" onClick={onOpen}>Mở khoá</button>
+      {onBack && <button class="link" onClick={onBack}>Quay lại</button>}
+    </div>
+  );
+}
+
+function NotePane({ note, hidden, isNew, onBack, onSaved, onDeleted, leave, folderControl }: {
   note: Note;
+  hidden: boolean;
   isNew: boolean;
   onBack: () => void;
   onSaved: () => void;
@@ -260,7 +311,7 @@ function NotePane({ note, isNew, onBack, onSaved, onDeleted, leave, folderContro
   };
 
   return (
-    <article class="note">
+    <article class="note" style={hidden ? { display: 'none' } : undefined}>
       <header class="note-bar">
         <button class="icon-btn back" onClick={onBack} title="Quay lại" aria-label="Quay lại">
           <Icon name="back" size={22} />
@@ -324,7 +375,9 @@ function NotePane({ note, isNew, onBack, onSaved, onDeleted, leave, folderContro
           <button class="note-action" onClick={() => { if (window.confirm('Bỏ phần chỉnh sửa chưa đồng bộ?')) edit.discard(); }}>Bỏ bản nháp</button>
         </div>
       )}
-      {locking && <LockDialog onClose={() => setLocking(false)} onLock={(password) => edit.quick(() => edit.lock(password))} />}
+      {locking && <PasswordDialog mode="protect" title="Đặt mật khẩu"
+        description="Mật khẩu dùng để mở ghi chú này. Không thể khôi phục nếu quên."
+        onClose={() => setLocking(false)} onSubmit={(password) => edit.quick(() => edit.lock(password))} />}
       {content === null ? (
         <LockedPrompt key={note.locked?.salt} note={note} onOpen={setKey} />
       ) : (
@@ -345,18 +398,26 @@ function NotePane({ note, isNew, onBack, onSaved, onDeleted, leave, folderContro
   );
 }
 
-function LockDialog({ onClose, onLock }: { onClose: () => void; onLock: (password: string) => Promise<void> }) {
+function PasswordDialog({ mode, title, description, onClose, onSubmit }: {
+  mode: FolderPassword['action'];
+  title: string;
+  description: string;
+  onClose: () => void;
+  onSubmit: (password: string) => Promise<void>;
+}) {
   const [pw, setPw] = useState('');
   const [again, setAgain] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const confirm = mode === 'protect';
+  const action = confirm ? 'Khoá' : mode === 'unlock' ? 'Mở khoá' : 'Bỏ mật khẩu';
   const submit = async (e: Event) => {
     e.preventDefault();
-    if (pw !== again) return setError('Mật khẩu không khớp.');
+    if (confirm && pw !== again) return setError('Mật khẩu không khớp.');
     setBusy(true);
     setError('');
     try {
-      await onLock(pw);
+      await onSubmit(pw);
       onClose();
     } catch (err) {
       setError(errorMessage(err));
@@ -367,16 +428,16 @@ function LockDialog({ onClose, onLock }: { onClose: () => void; onLock: (passwor
     <div class="dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="lock-title" onClick={(e) => e.target === e.currentTarget && !busy && onClose()}>
       <form class="dialog stack" aria-labelledby="lock-title" onSubmit={submit}
         onKeyDown={(e) => e.key === 'Escape' && !busy && onClose()}>
-        <h3 id="lock-title">Đặt mật khẩu</h3>
-        <p class="muted small">Mật khẩu dùng để mở ghi chú này. Không thể khôi phục nếu quên.</p>
-        <input class="input" type="password" placeholder="Mật khẩu" autoFocus autoComplete="new-password" value={pw} disabled={busy}
+        <h3 id="lock-title">{title}</h3>
+        <p class="muted small">{description}</p>
+        <input class="input" type="password" placeholder="Mật khẩu" autoFocus autoComplete={confirm ? 'new-password' : 'current-password'} value={pw} disabled={busy}
           onInput={(e) => setPw(e.currentTarget.value)} />
-        <input class="input" type="password" placeholder="Nhập lại mật khẩu" autoComplete="new-password" value={again} disabled={busy}
-          onInput={(e) => setAgain(e.currentTarget.value)} />
+        {confirm && <input class="input" type="password" placeholder="Nhập lại mật khẩu" autoComplete="new-password" value={again} disabled={busy}
+          onInput={(e) => setAgain(e.currentTarget.value)} />}
         {error && <p class="error" role="alert">{error}</p>}
         <div class="dialog-actions">
           <button type="button" class="note-action" disabled={busy} onClick={onClose}>Huỷ</button>
-          <button class="note-action primary" disabled={busy || !pw || !again}>{busy ? 'Đang khoá…' : 'Khoá'}</button>
+          <button class="note-action primary" disabled={busy || !pw || (confirm && !again)}>{busy ? 'Đang xử lý…' : action}</button>
         </div>
       </form>
     </div>

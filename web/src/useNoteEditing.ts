@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { imageIds } from '@shared/markdown';
-import { UNFILED } from '@shared/folders';
+import { noteFolder, UNFILED } from '@shared/folders';
 import { Api, ApiError, errorMessage } from './api';
 import {
   applySnapshot, deleteNote, folders, getNote, matchesLock, newId, newLockKey, readLocked, removeFiles, saveNote, withEditedBody,
@@ -57,7 +57,7 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
     try {
       const lease = await Api.acquireEdit(note.id, holder);
       acquired = true;
-      if (!mounted.current) return;
+      if (!mounted.current || folders.lockedFolderFor(note.id)) return;
       if (lease.change) {
         applySnapshot(lease.change);
         onSaved();
@@ -191,7 +191,7 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
       removeFiles(active.removed);
       session.current = null;
       void Api.releaseEdit(note.id, active.holder).catch(() => {});
-      if (active.base > 0) void folders.move(note.id, UNFILED).catch(() => {});
+      void folders.forgetNote(note.id).catch(() => {});
       changePhase('read');
       hooks.onDeleted();
     } catch (e) {
@@ -262,6 +262,8 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
     const holder = newId();
     changePhase('finishing');
     try {
+      const folder = noteFolder(folders.snapshot(), note.id);
+      if (folder !== UNFILED) await folders.move(id, folder);
       await Api.acquireEdit(id, holder);
       const now = Date.now();
       await saveNote(withEditedBody({ ...active.note, id, createdAt: now }, active.body, active.key), 0, holder);
@@ -270,6 +272,7 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
       setError('');
       onSaved();
     } catch (e) {
+      if (!getNote(id)) void folders.forgetNote(id).catch(() => {});
       changePhase('lost');
       setError(errorMessage(e));
     } finally {

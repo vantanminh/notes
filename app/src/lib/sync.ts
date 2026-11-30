@@ -1,11 +1,12 @@
 import { AppState, type AppStateStatus } from 'react-native';
 import { Api, ApiError, type Change } from './api';
 import { hashText, openJSON, sealJSON } from './crypto';
-import { Meta, Notes, toPayload, type NotePayload } from './db';
+import { FolderJobs, Meta, Notes, toPayload, type NotePayload } from './db';
 import { editHolder } from './editSession';
 import { notesChanged, syncStatusChanged } from './events';
 import { deleteLocalFiles, runFileJobs } from './files';
-import { syncFolders } from './folders';
+import { noteFolder, UNFILED } from './folderStore';
+import { folders, syncFolders } from './folders';
 import { getMasterKey, hasMasterKey } from './keyring';
 
 /**
@@ -50,7 +51,10 @@ function applyChange(c: Change) {
   const local = Notes.raw(c.id);
   if (local && local.version >= c.version) return;
   const dirty = !!local && local.rev > local.synced_rev;
-  if (dirty && !local!.deleted) Notes.forkLocal(c.id);
+  if (dirty && !local!.deleted) {
+    const folder = noteFolder(folders.snapshot(), c.id);
+    Notes.forkLocal(c.id, folder === UNFILED ? FolderJobs.pending(c.id) : folder);
+  }
   if (c.deleted) {
     if (local) deleteLocalFiles((JSON.parse(local.files) as { id: string }[]).map((f) => f.id));
     Notes.applyRemote(c.id, c.version, null, null);
@@ -128,6 +132,7 @@ async function run() {
   setState({ syncing: true });
   try {
     await runFileJobs();
+    if (FolderJobs.ready().length) await syncFolders().catch(() => {});
     await push();
     await pull();
     await syncFolders().catch(() => {});
