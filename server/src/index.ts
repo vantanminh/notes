@@ -85,6 +85,32 @@ async function rateLimit(c: Ctx, key: string, limiter: RateLimit = c.env.AUTH_LI
   if (!success) fail(429, 'rate_limited');
 }
 
+// Browsers always send Origin on POST; the iOS app doesn't, so only web sign-in is challenged.
+const fromBrowser = (c: Ctx) => !!c.req.header('origin');
+
+/** Server-side Turnstile check. Fails closed on any network, config or validation problem. */
+async function requireTurnstile(c: Ctx, token: unknown, expectedAction: string) {
+  if (!fromBrowser(c)) return;
+  const hostnames = new Set(c.env.TURNSTILE_HOSTNAMES.split(',').map((h) => h.trim()).filter(Boolean));
+  if (typeof token !== 'string' || !token || token.length > 2048 || !hostnames.size || !c.env.TURNSTILE_SECRET) fail(403, 'captcha_failed');
+  let result: { success?: boolean; action?: string; hostname?: string; 'error-codes'?: string[] };
+  try {
+    const form = new URLSearchParams({ secret: c.env.TURNSTILE_SECRET, response: token as string });
+    const ip = c.req.header('cf-connecting-ip');
+    if (ip) form.set('remoteip', ip);
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form, signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) throw new Error(`siteverify ${res.status}`);
+    result = await res.json();
+  } catch (e) {
+    console.error(JSON.stringify({ msg: 'turnstile_unavailable', error: String(e) }));
+    return fail(403, 'captcha_failed');
+  }
+  if (!result.success || result.action !== expectedAction || !hostnames.has(result.hostname ?? '')) {
+    console.log(JSON.stringify({ msg: 'turnstile_rejected', action: expectedAction, codes: result['error-codes'] }));
+    fail(403, 'captcha_failed');
+  }
+}
+
 const app = new Hono<AppEnv>();
 
 app.onError((err, c) => {
@@ -95,9 +121,12 @@ app.onError((err, c) => {
 
 // ---------- Auth ----------
 
+app.get('/auth/config', (c) => c.json({ turnstileSiteKey: c.env.TURNSTILE_SITEKEY }));
+
 app.post('/auth/email/start', async (c) => {
   await rateLimit(c, 'email-start');
-  const { email: raw } = await body<{ email?: string }>(c);
+  const { email: raw, turnstile } = await body<{ email?: string; turnstile?: string }>(c);
+  await requireTurnstile(c, turnstile, 'email-login');
   const email = String(raw ?? '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) fail(400, 'invalid_email');
 
@@ -188,6 +217,8 @@ function describeClient(c: Ctx) {
 
 app.post('/auth/device/start', async (c) => {
   await rateLimit(c, 'device-start');
+  const { turnstile } = fromBrowser(c) ? await c.req.json<{ turnstile?: string }>().catch(() => ({ turnstile: undefined })) : {};
+  await requireTurnstile(c, turnstile, 'device-login');
   const deviceCode = b64url(crypto.getRandomValues(new Uint8Array(32)));
   const userCode = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => USER_CODE_ALPHABET[b % USER_CODE_ALPHABET.length]).join('');
   const now = Date.now();

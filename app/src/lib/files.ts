@@ -2,6 +2,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { authHeaders, fileUrl } from './api';
+import { withoutAppLock } from './appLock';
 import { MAX_FILE_BYTES } from './config';
 import { open, seal } from './crypto';
 import { FileJobs, newId, type FileRef } from './db';
@@ -35,7 +36,8 @@ async function store(bytes: Uint8Array, meta: Omit<FileRef, 'id' | 'size'>): Pro
 export async function pickImage(fromCamera = false): Promise<FileRef | null> {
   const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 1 };
   if (fromCamera && !(await ImagePicker.requestCameraPermissionsAsync()).granted) return null;
-  const res = fromCamera ? await ImagePicker.launchCameraAsync(opts) : await ImagePicker.launchImageLibraryAsync(opts);
+  // System pickers can briefly background the app; don't let the app lock cover them.
+  const res = await withoutAppLock(() => (fromCamera ? ImagePicker.launchCameraAsync(opts) : ImagePicker.launchImageLibraryAsync(opts)));
   if (res.canceled || !res.assets[0]) return null;
   const asset = res.assets[0];
   const ctx = ImageManipulator.manipulate(asset.uri);
@@ -48,7 +50,7 @@ export async function pickImage(fromCamera = false): Promise<FileRef | null> {
 }
 
 export async function pickDocument(): Promise<FileRef | null> {
-  const res = await File.pickFileAsync();
+  const res = await withoutAppLock(() => File.pickFileAsync());
   if (res.canceled) return null;
   const f = res.result;
   if ((f.size ?? 0) > MAX_FILE_BYTES) throw new FileTooLargeError();

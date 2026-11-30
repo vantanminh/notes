@@ -1,8 +1,9 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActionSheetIOS, Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Button, ErrorText, Icon } from '@/components/ui';
 import { Api, ApiError } from '@/lib/api';
+import { authenticateBiometric, biometry, LOCK_DELAYS, updateAppLock, useAppLock, type Biometry } from '@/lib/appLock';
 import { useAuth } from '@/lib/auth';
 import { Notes } from '@/lib/db';
 import { errorMessage } from '@/lib/errors';
@@ -85,10 +86,74 @@ export default function Settings() {
         </Text>
       </Section>
 
+      <AppLockSection t={t} />
+
       {supportsICloudRecovery && <ICloudRecoverySection t={t} />}
 
       <Button variant="danger" title="Đăng xuất" onPress={confirmSignOut} />
     </ScrollView>
+  );
+}
+
+function AppLockSection({ t }: { t: ReturnType<typeof useTheme> }) {
+  const { config } = useAppLock();
+  const [bio, setBio] = useState<Biometry | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    void biometry().then(setBio, () => {});
+  }, []);
+
+  const setBiometric = async (on: boolean) => {
+    setError('');
+    // Turning it on asks once, so iOS shows the Face ID permission prompt and we know it works.
+    if (on && bio && !(await authenticateBiometric(`Bật ${bio.label} cho Notes`))) return;
+    await updateAppLock({ biometric: on }).catch(() => setError('Không lưu được cài đặt. Thử lại nhé.'));
+  };
+
+  const chooseDelay = () => ActionSheetIOS.showActionSheetWithOptions(
+    { title: 'Tự động khoá khi rời ứng dụng', options: [...LOCK_DELAYS.map((d) => d.label), 'Huỷ'], cancelButtonIndex: LOCK_DELAYS.length },
+    (i) => {
+      const delay = LOCK_DELAYS[i];
+      if (delay) void updateAppLock({ delay: delay.seconds }).catch(() => setError('Không lưu được cài đặt. Thử lại nhé.'));
+    },
+  );
+
+  if (!config)
+    return (
+      <Section t={t} title="Khoá ứng dụng">
+        <Row t={t} icon="lock.app.dashed" label="Đang tắt" />
+        <Text style={[s.hint, { color: t.muted }]}>
+          Yêu cầu mật mã 6 số{bio?.available ? ` hoặc ${bio.label}` : ''} mỗi khi mở Notes. Nội dung cũng được che trong trình chuyển ứng dụng.
+        </Text>
+        <Button variant="secondary" title="Bật khoá ứng dụng" onPress={() => router.push({ pathname: '/app-lock', params: { mode: 'create' } })} />
+      </Section>
+    );
+
+  const delay = LOCK_DELAYS.find((d) => d.seconds === config.delay) ?? LOCK_DELAYS[0];
+  return (
+    <Section t={t} title="Khoá ứng dụng">
+      <Row t={t} icon="lock.app.dashed" label="Đang bật" />
+      {bio?.available && (
+        <View style={s.row}>
+          <Icon name={bio.icon} size={20} color={t.accent} />
+          <Text style={[s.label, { color: t.text, flex: 1 }]}>Mở bằng {bio.label}</Text>
+          <Switch value={config.biometric} onValueChange={(on) => void setBiometric(on)} />
+        </View>
+      )}
+      {bio && !bio.available && config.biometric && (
+        <Text style={[s.hint, { color: t.muted }]}>{bio.label} chưa được thiết lập trên máy này, Notes sẽ hỏi mật mã.</Text>
+      )}
+      <Pressable accessibilityRole="button" onPress={chooseDelay} style={({ pressed }) => [s.row, pressed && { opacity: 0.6 }]}>
+        <Icon name="timer" size={20} color={t.accent} />
+        <Text style={[s.label, { color: t.text, flex: 1 }]}>Tự động khoá</Text>
+        <Text style={{ color: t.muted, fontSize: 16 }}>{delay.label}</Text>
+        <Icon name="chevron.up.chevron.down" size={14} color={t.muted} />
+      </Pressable>
+      <ErrorText>{error}</ErrorText>
+      <Button variant="secondary" title="Đổi mật mã" onPress={() => router.push({ pathname: '/app-lock', params: { mode: 'change' } })} />
+      <Button variant="plain" title="Tắt khoá ứng dụng" onPress={() => router.push({ pathname: '/app-lock', params: { mode: 'disable' } })} />
+    </Section>
   );
 }
 

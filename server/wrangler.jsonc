@@ -22,10 +22,14 @@
     "MAIL_FROM": "noreply@notify.dymini.com",
     // Comma-separated Google OAuth client IDs (iOS client ID) accepted as id_token audience
     "GOOGLE_CLIENT_IDS": "YOUR_IOS_CLIENT_ID.apps.googleusercontent.com",
-    "STORAGE_LIMIT_BYTES": "1073741824"
+    "STORAGE_LIMIT_BYTES": "1073741824",
+    // Turnstile (bot check) for browser sign-in requests. The sitekey is public; TURNSTILE_SECRET is a secret.
+    "TURNSTILE_SITEKEY": "0x4AAAAAAGYaSIVg7Qy-hGwE",
+    // Comma-separated frontend hostnames accepted in siteverify results (.dev.vars overrides this locally)
+    "TURNSTILE_HOSTNAMES": "notes.dymini.com"
   },
-  // Secrets (wrangler secret put / .dev.vars): AUTH_SECRET, KEY_PEPPER
-  "secrets": { "required": ["AUTH_SECRET", "KEY_PEPPER"] },
+  // Secrets (wrangler secret put / .dev.vars): AUTH_SECRET, KEY_PEPPER, TURNSTILE_SECRET
+  "secrets": { "required": ["AUTH_SECRET", "KEY_PEPPER", "TURNSTILE_SECRET"] },
   "d1_databases": [
     { "binding": "DB", "database_name": "notes-db", "database_id": "27b7fe90-9608-4a0e-aa19-39393566ed6f", "migrations_dir": "migrations" }
   ],

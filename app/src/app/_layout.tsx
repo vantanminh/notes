@@ -1,6 +1,7 @@
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, useColorScheme, View } from 'react-native';
+import { AppLockGate } from '@/components/AppLockScreen';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { useTheme } from '@/lib/theme';
 
@@ -41,6 +42,7 @@ function RootStack() {
         />
         <Stack.Screen name="settings" options={{ title: 'Cài đặt', presentation: 'modal' }} />
         <Stack.Screen name="web-login" options={{ title: 'Đăng nhập trên web', presentation: 'modal' }} />
+        <Stack.Screen name="app-lock" options={{ title: 'Khoá ứng dụng', presentation: 'modal' }} />
       </Stack.Protected>
     </Stack>
   );
@@ -52,6 +54,7 @@ export default function RootLayout() {
     <ThemeProvider value={scheme === 'dark' ? DarkTheme : DefaultTheme}>
       <AuthProvider>
         <RootStack />
+        <AppLockGate />
       </AuthProvider>
       <StatusBar style="auto" />
     </ThemeProvider>

@@ -1,6 +1,9 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Api, errorMessage, type Session } from './api';
 import { CodeBoxes } from './CodeBoxes';
+import { Turnstile } from './Turnstile';
+
+const CHALLENGE_FAILED = 'Không tải được bước xác minh chống spam. Tải lại trang hoặc tắt trình chặn quảng cáo rồi thử lại.';
 
 export function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [mode, setMode] = useState<'phone' | 'email'>('phone');
@@ -29,16 +32,21 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [code, setCode] = useState<{ deviceCode: string; userCode: string; expiresAt: number; interval: number } | null>(null);
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
-  const [attempt, setAttempt] = useState(0);
+  const [needCode, setNeedCode] = useState(true);
+  const [token, setToken] = useState<string | null>(null);
+  const [resetKey, setResetKey] = useState(0);
+  const mounted = useRef(true);
+  useEffect(() => () => void (mounted.current = false), []);
 
+  // Each new code spends one Turnstile token; the widget is reset right after so the next code can be requested.
   useEffect(() => {
-    let alive = true;
-    Api.deviceStart().then(
-      (c) => alive && setCode(c),
-      (e) => alive && setError(errorMessage(e)),
-    );
-    return () => void (alive = false);
-  }, [attempt]);
+    if (!needCode || !token) return;
+    setNeedCode(false);
+    Api.deviceStart(token).then(
+      (c) => mounted.current && setCode(c),
+      (e) => mounted.current && setError(errorMessage(e)),
+    ).finally(() => mounted.current && setResetKey((k) => k + 1));
+  }, [needCode, token]);
 
   useEffect(() => {
     if (!code) return;
@@ -54,7 +62,7 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
           if (r.status === 'expired') break;
         } catch {}
       }
-      if (!stop) setAttempt((a) => a + 1);
+      if (!stop) setNeedCode(true);
     };
     void poll();
     return () => {
@@ -63,11 +71,13 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
     };
   }, [code]);
 
+  const challenge = <Turnstile action="device-login" resetKey={resetKey} onToken={setToken} onError={() => setError(CHALLENGE_FAILED)} />;
   if (error)
     return (
       <div class="stack">
         <p class="error">{error}</p>
-        <button class="btn" onClick={() => (setError(''), setAttempt((a) => a + 1))}>
+        {challenge}
+        <button class="btn" onClick={() => (setError(''), setNeedCode(true))}>
           Thử lại
         </button>
       </div>
@@ -84,8 +94,9 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
       </ol>
       <div class="device-code">{code ? code.userCode : '····-····'}</div>
       <p class="muted small">
-        {code ? `Đang chờ xác nhận… mã đổi sau ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : 'Đang tạo mã…'}
+        {code ? `Đang chờ xác nhận… mã đổi sau ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : token ? 'Đang tạo mã…' : 'Đang xác minh trình duyệt…'}
       </p>
+      {challenge}
     </div>
   );
 }
@@ -96,18 +107,22 @@ function EmailLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [token, setToken] = useState<string | null>(null);
+  const [resetKey, setResetKey] = useState(0);
 
   const send = async (e?: Event) => {
     e?.preventDefault();
+    if (!token) return;
     setBusy(true);
     setError('');
     try {
-      await Api.startEmail(email.trim().toLowerCase());
+      await Api.startEmail(email.trim().toLowerCase(), token);
       setSent(true);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setBusy(false);
+      setResetKey((k) => k + 1);
     }
   };
 
@@ -139,8 +154,9 @@ function EmailLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   return (
     <form class="stack" onSubmit={send}>
       <input class="input" type="email" placeholder="email@example.com" autoComplete="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} required />
-      <button class="btn" disabled={busy || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())}>
-        {busy ? 'Đang gửi…' : 'Gửi mã'}
+      <Turnstile action="email-login" resetKey={resetKey} onToken={setToken} onError={() => setError(CHALLENGE_FAILED)} />
+      <button class="btn" disabled={busy || !token || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())}>
+        {busy ? 'Đang gửi…' : token ? 'Gửi mã' : 'Đang xác minh…'}
       </button>
       {error && <p class="error">{error}</p>}
     </form>

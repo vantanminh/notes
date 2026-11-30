@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { imageIds } from '@shared/markdown';
+import { UNFILED } from '@shared/folders';
 import { Api, ApiError, errorMessage } from './api';
-import { applySnapshot, getNote, matchesLock, newId, readLocked, saveNote, withEditedBody, type FileRef, type Note, type NoteKey } from './vault';
+import {
+  applySnapshot, deleteNote, folders, getNote, matchesLock, newId, newLockKey, readLocked, removeFiles, saveNote, withEditedBody,
+  type FileRef, type Note, type NoteKey,
+} from './vault';
 
 type Editing = {
   holder: string;
@@ -13,16 +18,22 @@ type Editing = {
   revision: number;
   saved: number;
   pending: Promise<void> | null;
+  /** Attachments taken out of the note; their blobs are deleted once the note no longer references them. */
+  removed: FileRef[];
 };
+type Hooks = { onSaved: () => void; onKey: (key: NoteKey | null) => void; onDeleted: () => void };
 const RENEW_MS = 10_000;
 
-export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, onSaved: () => void, leave: { current: (() => Promise<boolean>) | null }) {
+export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, hooks: Hooks, leave: { current: (() => Promise<boolean>) | null }) {
+  const { onSaved } = hooks;
   const [phase, setPhase] = useState<'read' | 'starting' | 'edit' | 'finishing' | 'lost'>('read');
   const [error, setError] = useState('');
   const [blocked, setBlocked] = useState(false);
   const [requested, setRequested] = useState(false);
   const [releaseRequested, setReleaseRequested] = useState(false);
   const [files, setFiles] = useState(note.files);
+  const [pinned, setPinned] = useState(note.pinned);
+  const [locked, setLocked] = useState(!!note.locked);
   const [uploading, setUploading] = useState(false);
   const session = useRef<Editing | null>(null);
   const mode = useRef(phase);
@@ -56,9 +67,11 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
       const body = latest.locked ? readLocked(latest.locked, key!) : latest.body;
       session.current = {
         holder, expiresAt: lease.expiresAt, base: lease.change?.version ?? 0, note: latest,
-        body, initialBody: body, key, revision: 0, saved: 0, pending: null,
+        body, initialBody: body, key, revision: 0, saved: 0, pending: null, removed: [],
       };
       setFiles(latest.files);
+      setPinned(latest.pinned);
+      setLocked(!!latest.locked);
       setReleaseRequested(lease.releaseRequested);
       changePhase('edit');
     } catch (e) {
@@ -129,6 +142,65 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
     schedule(active);
   };
 
+  const removeFile = (file: FileRef) => {
+    updateFiles((current) => current.filter((f) => f.id !== file.id));
+    session.current?.removed.push(file);
+  };
+
+  const mutate = (update: (current: Note) => Note, nextKey?: NoteKey | null) => {
+    const active = session.current;
+    if (!active || mode.current !== 'edit') return null;
+    active.note = update(active.note);
+    if (nextKey !== undefined) active.key = nextKey;
+    active.revision++;
+    return active;
+  };
+  const togglePin = () => {
+    const active = mutate((current) => ({ ...current, pinned: !current.pinned }));
+    if (!active) return;
+    setPinned(active.note.pinned);
+    schedule(active);
+  };
+  const lock = async (password: string) => {
+    const nextKey = await newLockKey(password);
+    const active = mutate((current) => ({ ...current, locked: { salt: nextKey.salt, v: 2, data: '', title: '' } }), nextKey);
+    if (!active) return;
+    setLocked(true);
+    hooks.onKey(nextKey);
+    clearTimeout(timer.current);
+    await flush(active).catch(reportSaveFailure);
+  };
+  const unlock = async () => {
+    const active = mutate((current) => ({ ...current, locked: null }), null);
+    if (!active) return;
+    setLocked(false);
+    hooks.onKey(null);
+    clearTimeout(timer.current);
+    await flush(active).catch(reportSaveFailure);
+  };
+
+  const remove = async () => {
+    const active = session.current;
+    if (!active || uploadInProgress.current || mode.current !== 'edit') return;
+    changePhase('finishing');
+    setError('');
+    clearTimeout(timer.current);
+    try {
+      while (active.pending) await active.pending.catch(() => {});
+      await deleteNote(active.note, active.base, active.holder);
+      removeFiles(active.removed);
+      session.current = null;
+      void Api.releaseEdit(note.id, active.holder).catch(() => {});
+      if (active.base > 0) void folders.move(note.id, UNFILED).catch(() => {});
+      changePhase('read');
+      hooks.onDeleted();
+    } catch (e) {
+      if (e instanceof ApiError && (e.code === 'edit_lease_lost' || e.code === 'edit_conflict')) return lost(active);
+      reportSaveFailure(e);
+      if (session.current === active) changePhase('edit');
+    }
+  };
+
   const finish = async () => {
     if (mode.current === 'read') return true;
     const active = session.current;
@@ -137,7 +209,17 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
     setError('');
     clearTimeout(timer.current);
     try {
+      const used = new Set(imageIds(active.body));
+      const dropped = active.note.files.filter((f) => f.kind === 'image' && !used.has(f.id));
+      if (dropped.length) {
+        active.note = { ...active.note, files: active.note.files.filter((f) => !dropped.includes(f)) };
+        active.removed.push(...dropped);
+        active.revision++;
+        setFiles(active.note.files);
+      }
       await flush(active);
+      removeFiles(active.removed);
+      active.removed = [];
       await Api.releaseEdit(note.id, active.holder);
       session.current = null;
       setReleaseRequested(false);
@@ -149,6 +231,15 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
       else lost(active);
       return false;
     }
+  };
+
+  /** Runs a note action from reading mode: takes the edit lease, applies the action, saves and hands the lease back. */
+  const quick = async (action: () => Promise<void> | void) => {
+    const reading = mode.current === 'read';
+    if (reading) await start();
+    if (mode.current !== 'edit') return;
+    await action();
+    if (reading && mode.current === 'edit') await finish();
   };
 
   const requestRelease = async () => {
@@ -242,8 +333,8 @@ export function useNoteEditing(note: Note, isNew: boolean, key: NoteKey | null, 
   }, [note.id, phase]);
 
   return {
-    phase, error, blocked, requested, releaseRequested, files, uploading, initialBody: session.current?.initialBody,
-    start, finish, recover, requestRelease, updateBody, updateFiles,
+    phase, error, blocked, requested, releaseRequested, files, uploading, pinned, locked, initialBody: session.current?.initialBody,
+    start, finish, quick, recover, requestRelease, updateBody, updateFiles, removeFile, togglePin, lock, unlock, remove,
     onUploading: (value: boolean) => { uploadInProgress.current = value; setUploading(value); },
     discard: () => { session.current = null; setError(''); changePhase('read'); },
   };

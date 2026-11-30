@@ -3,11 +3,11 @@ import { lazy, Suspense, useSyncExternalStore } from 'preact/compat';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { errorMessage } from './api';
-import { FolderPicker, MoveNote } from './FolderPicker';
+import { FolderSidebar, MoveNote, NOTE_DRAG_TYPE } from './FolderPicker';
 import { Icon } from './icons';
 import { useNoteEditing } from './useNoteEditing';
-import { renderMarkdown, summarize } from './render';
-import { allNotes, fileUrl, folders, getNote, matchesLock, newId, openLocked, readLocked, refresh, type FileRef, type Note, type NoteKey } from './vault';
+import { summarize } from './render';
+import { allNotes, folders, getNote, matchesLock, newId, openLocked, readLocked, refresh, type Note, type NoteKey } from './vault';
 
 const NoteEditor = lazy(() => import('./NoteEditor').then((module) => ({ default: module.NoteEditor })));
 const POLL_MS = 30000;
@@ -18,7 +18,6 @@ const formatDate = (ts: number) => {
     ? d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
     : d.toLocaleDateString('vi-VN', { day: 'numeric', month: 'numeric', year: 'numeric' });
 };
-const formatBytes = (n: number) => (n < 1024 ** 2 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 ** 2).toFixed(1)} MB`);
 const titleOf = (n: Note) => (n.locked ? n.locked.title : summarize(n.body).title) || 'Ghi chú mới';
 
 export function NotesView({ email, onSignOut }: { email: string; onSignOut: () => void }) {
@@ -28,6 +27,7 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   const folderIndex = useSyncExternalStore(folders.subscribe, folders.snapshot);
   const [filter, setFilter] = useState('');
   const [folderError, setFolderError] = useState('');
+  const [foldersOpen, setFoldersOpen] = useState(false);
   const scope = filter === UNFILED || folderIndex.folders.some((folder) => folder.id === filter) ? filter : '';
   const options = useMemo(() => sortedFolders(folderIndex), [folderIndex]);
   const [query, setQuery] = useState('');
@@ -81,6 +81,7 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   });
 
   const selectFolder = (folder: string) => {
+    setFoldersOpen(false);
     if (folder === scope) return;
     void afterLeave(() => {
       if (draft && !getNote(draft.id)) placements.current.delete(draft.id);
@@ -128,12 +129,32 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
       (!q || (n.locked ? n.locked.title : n.body).toLowerCase().includes(q) || n.files.some((f) => f.name.toLowerCase().includes(q))));
   }, [notes, query, folderIndex, scope]);
   const current = notes.find((n) => n.id === selected) ?? draft;
+  const counts = useMemo(() => {
+    const result = new Map<string, number>();
+    for (const n of notes) {
+      const folder = noteFolder(folderIndex, n.id);
+      result.set(folder, (result.get(folder) ?? 0) + 1);
+    }
+    return result;
+  }, [notes, folderIndex]);
+  const scopeName = scope === UNFILED ? 'Chưa phân loại' : options.find((folder) => folder.id === scope)?.name ?? 'Notes';
+  const moveNote = async (id: string, destination: string) => {
+    placements.current.delete(id);
+    await folders.move(id, destination);
+  };
 
   return (
     <div class={`layout${current ? ' has-note' : ''}`}>
+      <FolderSidebar items={options} counts={counts} total={notes.length} selected={scope} open={foldersOpen}
+        onSelect={selectFolder} onClose={() => setFoldersOpen(false)}
+        onDropNote={(id, destination) => (getNote(id) && noteFolder(folderIndex, id) !== destination ? moveNote(id, destination) : Promise.resolve())} />
       <aside class="sidebar">
         <header class="bar">
-          <h2>Notes</h2>
+          <button class="icon-btn folders-toggle" title="Thư mục" aria-label="Mở danh sách thư mục" aria-expanded={foldersOpen}
+            onClick={() => setFoldersOpen(true)}>
+            <Icon name="sidebar" size={20} />
+          </button>
+          <h2 class="list-title">{scopeName}</h2>
           <div class="bar-actions">
             <button class="icon-btn" title="Ghi chú mới" aria-label="Ghi chú mới" onClick={create}>
               <Icon name="edit" />
@@ -143,7 +164,6 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
             </button>
           </div>
         </header>
-        <FolderPicker items={options} selected={scope} onSelect={selectFolder} />
         {folderError && <p class="error small pad" role="alert">{folderError}</p>}
         <div class="search">
           <Icon name="search" size={16} />
@@ -155,7 +175,11 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
           {!loading && !shown.length && <li class="muted pad">{query ? 'Không tìm thấy ghi chú' : scope ? 'Thư mục này chưa có ghi chú' : 'Chưa có ghi chú nào'}</li>}
           {shown.map((n) => (
             <li key={n.id}>
-              <button class={`item${n.id === selected ? ' on' : ''}`} onClick={() => select(n.id)}>
+              <button class={`item${n.id === selected ? ' on' : ''}`} onClick={() => select(n.id)} draggable={!!getNote(n.id)}
+                onDragStart={(event) => {
+                  event.dataTransfer?.setData(NOTE_DRAG_TYPE, n.id);
+                  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+                }}>
                 <span class="item-title">
                   {n.pinned && <Icon name="pin" size={12} />}
                   {n.locked && <Icon name="lock" size={12} />}
@@ -173,11 +197,14 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
       <section class="pane">
         {current ? (
           <NotePane key={current.id} note={current} isNew={draft?.id === current.id} onBack={() => select(null)} onSaved={updateNotes} leave={leave}
+            onDeleted={() => {
+              placements.current.delete(current.id);
+              setDraft(null);
+              setSelected(null);
+              updateNotes();
+            }}
             folderControl={getNote(current.id) && options.length > 0 && (
-              <MoveNote key={current.id} options={options} value={noteFolder(folderIndex, current.id)} onMove={async (destination) => {
-                placements.current.delete(current.id);
-                await folders.move(current.id, destination);
-              }} />
+              <MoveNote key={current.id} options={options} value={noteFolder(folderIndex, current.id)} onMove={(destination) => moveNote(current.id, destination)} />
             )} />
         ) : (
           <div class="empty muted">Chọn một ghi chú để đọc</div>
@@ -187,48 +214,97 @@ export function NotesView({ email, onSignOut }: { email: string; onSignOut: () =
   );
 }
 
-function NotePane({ note, isNew, onBack, onSaved, leave, folderControl }: {
+function NotePane({ note, isNew, onBack, onSaved, onDeleted, leave, folderControl }: {
   note: Note;
   isNew: boolean;
   onBack: () => void;
   onSaved: () => void;
+  onDeleted: () => void;
   leave: { current: (() => Promise<boolean>) | null };
   folderControl?: ComponentChildren;
 }) {
   const [key, setKey] = useState<NoteKey | null>(null);
-  const edit = useNoteEditing(note, isNew, key, onSaved, leave);
+  const [menu, setMenu] = useState(false);
+  const [locking, setLocking] = useState(false);
+  const edit = useNoteEditing(note, isNew, key, { onSaved, onKey: setKey, onDeleted }, leave);
   const body = useMemo(() => {
     if (!note.locked) return note.body;
     if (!matchesLock(key, note.locked)) return null;
     try { return readLocked(note.locked, key!); } catch { return null; }
   }, [key, note.body, note.locked]);
-  const html = useMemo(() => (body === null ? '' : renderMarkdown(body)), [body]);
-  const ref = useRef<HTMLDivElement>(null);
-  const attachments = note.files.filter((f) => f.kind === 'file');
-  const hasEditor = edit.initialBody !== undefined;
+  const editing = edit.phase === 'edit';
+  const reading = edit.phase === 'read';
+  const content = edit.initialBody ?? body;
+  const pinned = editing ? edit.pinned : note.pinned;
+  const locked = editing ? edit.locked : !!note.locked;
+  const saved = !!getNote(note.id);
 
-  // Fill decrypted images into the placeholders produced by the reader.
   useEffect(() => {
-    if (hasEditor) return;
-    ref.current?.querySelectorAll<HTMLImageElement>('img[data-att]').forEach((img) => {
-      const f = note.files.find((x) => x.id === img.dataset.att);
-      if (f) void fileUrl(f).then((u) => (img.src = u)).catch(() => img.classList.add('broken'));
-    });
-  }, [html, note.files, hasEditor]);
+    if (!editing && !reading) setMenu(false);
+    if (!menu) return;
+    const close = (event: Event) => {
+      if (!(event.target instanceof Element && event.target.closest('.menu-wrap'))) setMenu(false);
+    };
+    const escape = (event: KeyboardEvent) => event.key === 'Escape' && setMenu(false);
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [menu, editing, reading]);
+
+  const act = (action: () => void) => () => {
+    setMenu(false);
+    action();
+  };
 
   return (
     <article class="note">
-      <header class="bar note-bar">
+      <header class="note-bar">
         <button class="icon-btn back" onClick={onBack} title="Quay lại" aria-label="Quay lại">
-          <Icon name="back" />
+          <Icon name="back" size={22} />
         </button>
-        <span class="muted small note-date">Sửa lần cuối {formatDate(note.updatedAt)}</span>
-        {edit.phase === 'read' && body !== null && <button class="note-action" onClick={() => void edit.start()}>Chỉnh sửa</button>}
-        {edit.phase === 'edit' && <button class="note-action primary" disabled={edit.uploading} onClick={() => void edit.finish()}>Xong</button>}
-        {edit.phase === 'starting' && <span class="small muted" role="status">Đang mở trình chỉnh sửa…</span>}
-        {edit.phase === 'finishing' && <span class="small muted" role="status">Đang lưu…</span>}
+        <span class="muted small note-date">
+          {edit.phase === 'starting' ? 'Đang mở trình chỉnh sửa…' : edit.phase === 'finishing' ? 'Đang lưu…' : `Sửa lần cuối ${formatDate(note.updatedAt)}`}
+        </span>
+        {edit.phase === 'read' && folderControl}
+        {edit.phase === 'read' && content !== null && (
+          <button class="icon-btn" onClick={() => void edit.start()} title="Chỉnh sửa" aria-label="Chỉnh sửa">
+            <Icon name="compose" size={20} />
+          </button>
+        )}
+        {(editing || (reading && content !== null && saved)) && (
+          <div class="menu-wrap">
+            <button class="icon-btn" aria-label="Tuỳ chọn" title="Tuỳ chọn" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+              <Icon name="more" size={20} />
+            </button>
+            {menu && (
+              <div class="menu" role="menu">
+                <button role="menuitem" onClick={act(() => void edit.quick(edit.togglePin))}>
+                  <Icon name="pushpin" size={17} /> {pinned ? 'Bỏ ghim' : 'Ghim lên đầu'}
+                </button>
+                {locked && key && (
+                  <button role="menuitem" disabled={edit.uploading} onClick={act(() => void edit.finish().then((done) => done && setKey(null)))}>
+                    <Icon name="lock" size={17} /> Khoá lại ngay
+                  </button>
+                )}
+                <button role="menuitem" onClick={act(() => locked
+                  ? window.confirm('Bỏ khoá ghi chú? Ghi chú sẽ mở được mà không cần mật khẩu.') && void edit.quick(edit.unlock)
+                  : setLocking(true))}>
+                  <Icon name={locked ? 'unlock' : 'padlock'} size={17} /> {locked ? 'Bỏ khoá' : 'Khoá bằng mật khẩu'}
+                </button>
+                <hr />
+                <button role="menuitem" class="danger" disabled={edit.uploading}
+                  onClick={act(() => window.confirm('Xoá ghi chú? Ghi chú sẽ bị xoá trên mọi thiết bị.') && void edit.quick(edit.remove))}>
+                  <Icon name="trash" size={17} /> Xoá ghi chú
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {editing && <button class="note-action primary" disabled={edit.uploading} onClick={() => void edit.finish()}>Xong</button>}
       </header>
-      {folderControl}
       {edit.blocked && (
         <div class="edit-notice" role="status">
           <span>{edit.requested ? 'Đã gửi yêu cầu. Hãy thử lại sau khi thiết bị kia thoát ghi chú.' : 'Ghi chú đang được chỉnh sửa ở thiết bị khác. Thiết bị đó cần thoát ghi chú trước.'}</span>
@@ -238,7 +314,7 @@ function NotePane({ note, isNew, onBack, onSaved, leave, folderControl }: {
       {edit.releaseRequested && (
         <div class="edit-notice" role="status">
           <span>Thiết bị khác yêu cầu bạn thoát ghi chú này.</span>
-          <button class="note-action" disabled={edit.phase !== 'edit' || edit.uploading} onClick={() => void edit.finish()}>Lưu và nhường quyền</button>
+          <button class="note-action" disabled={!editing || edit.uploading} onClick={() => void edit.finish()}>Lưu và nhường quyền</button>
         </div>
       )}
       {edit.error && <p class="error edit-error" role="alert">{edit.error}</p>}
@@ -248,34 +324,62 @@ function NotePane({ note, isNew, onBack, onSaved, leave, folderControl }: {
           <button class="note-action" onClick={() => { if (window.confirm('Bỏ phần chỉnh sửa chưa đồng bộ?')) edit.discard(); }}>Bỏ bản nháp</button>
         </div>
       )}
-      {hasEditor ? (
-        <Suspense fallback={<p class="muted" role="status">Đang tải trình chỉnh sửa…</p>}>
-          <NoteEditor
-            initialBody={edit.initialBody!}
-            files={edit.files}
-            editable={edit.phase === 'edit'}
-            onChange={edit.updateBody}
-            onAttach={(file) => edit.updateFiles((files) => [...files, file])}
-            onRemove={(file) => edit.updateFiles((files) => files.filter((f) => f.id !== file.id))}
-            onUploading={edit.onUploading}
-          />
-        </Suspense>
-      ) : body === null ? (
+      {locking && <LockDialog onClose={() => setLocking(false)} onLock={(password) => edit.quick(() => edit.lock(password))} />}
+      {content === null ? (
         <LockedPrompt key={note.locked?.salt} note={note} onOpen={setKey} />
       ) : (
-        <>
-          <div class="md note-reader" ref={ref} onClick={(event) => {
-            const target = event.target;
-            if (target instanceof Element && !target.closest('a, button') && !window.getSelection()?.toString()) void edit.start();
-          }} dangerouslySetInnerHTML={{ __html: html }} />
-          {attachments.length > 0 && (
-            <div class="files">
-              {attachments.map((f) => <FileChip key={f.id} file={f} />)}
-            </div>
-          )}
-        </>
+        <Suspense fallback={<p class="muted" role="status">Đang tải…</p>}>
+          <NoteEditor
+            content={content}
+            files={edit.initialBody !== undefined ? edit.files : note.files}
+            editable={editing}
+            onChange={edit.updateBody}
+            onAttach={(file) => edit.updateFiles((files) => [...files, file])}
+            onRemove={edit.removeFile}
+            onUploading={edit.onUploading}
+            onRequestEdit={() => void edit.start()}
+          />
+        </Suspense>
       )}
     </article>
+  );
+}
+
+function LockDialog({ onClose, onLock }: { onClose: () => void; onLock: (password: string) => Promise<void> }) {
+  const [pw, setPw] = useState('');
+  const [again, setAgain] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (pw !== again) return setError('Mật khẩu không khớp.');
+    setBusy(true);
+    setError('');
+    try {
+      await onLock(pw);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="dialog-backdrop" role="dialog" aria-modal="true" aria-labelledby="lock-title" onClick={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <form class="dialog stack" aria-labelledby="lock-title" onSubmit={submit}
+        onKeyDown={(e) => e.key === 'Escape' && !busy && onClose()}>
+        <h3 id="lock-title">Đặt mật khẩu</h3>
+        <p class="muted small">Mật khẩu dùng để mở ghi chú này. Không thể khôi phục nếu quên.</p>
+        <input class="input" type="password" placeholder="Mật khẩu" autoFocus autoComplete="new-password" value={pw} disabled={busy}
+          onInput={(e) => setPw(e.currentTarget.value)} />
+        <input class="input" type="password" placeholder="Nhập lại mật khẩu" autoComplete="new-password" value={again} disabled={busy}
+          onInput={(e) => setAgain(e.currentTarget.value)} />
+        {error && <p class="error" role="alert">{error}</p>}
+        <div class="dialog-actions">
+          <button type="button" class="note-action" disabled={busy} onClick={onClose}>Huỷ</button>
+          <button class="note-action primary" disabled={busy || !pw || !again}>{busy ? 'Đang khoá…' : 'Khoá'}</button>
+        </div>
+      </form>
+    </div>
   );
 }
 
@@ -311,26 +415,3 @@ function LockedPrompt({ note, onOpen }: { note: Note; onOpen: (key: NoteKey) => 
   );
 }
 
-function FileChip({ file }: { file: FileRef }) {
-  const [busy, setBusy] = useState(false);
-  const download = async () => {
-    setBusy(true);
-    try {
-      const a = document.createElement('a');
-      a.href = await fileUrl(file);
-      a.download = file.name;
-      a.click();
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <button class="chip" onClick={download} disabled={busy}>
-      <Icon name="file" size={16} />
-      <span>
-        <b>{file.name}</b>
-        <small class="muted">{busy ? 'Đang giải mã…' : formatBytes(file.size)}</small>
-      </span>
-    </button>
-  );
-}

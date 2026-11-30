@@ -1,4 +1,4 @@
-import { derivePasswordKeyV1, derivePasswordKeyV2, derivePin, open, openJSON, seal, sealJSON, unwrapMasterKey } from '@shared/crypto';
+import { derivePasswordKeyV1, derivePasswordKeyV2, derivePin, newSalt, open, openJSON, seal, sealJSON, unwrapMasterKey } from '@shared/crypto';
 import { createFolderStore } from '@shared/folders';
 import { summarize } from './render';
 import { Api, ApiError, type Change } from './api';
@@ -107,12 +107,43 @@ export async function saveNote(note: Note, base: number, holder: string) {
   return saved.version;
 }
 
+/** Tombstones the note on the server; attachments are removed afterwards on a best-effort basis. */
+export async function deleteNote(note: Note, base: number, holder: string) {
+  if (base > 0) {
+    const account = generation;
+    const result = await Api.push([{ id: note.id, base, holder, deleted: true }]);
+    if (account !== generation) throw new ApiError(401, 'unauthorized');
+    const saved = result.accepted[0];
+    if (!saved) {
+      result.conflicts.forEach(applySnapshot);
+      throw new ApiError(409, result.blocked?.includes(note.id) ? 'edit_lease_lost' : 'edit_conflict');
+    }
+    versions.set(note.id, saved.version);
+  }
+  notes.delete(note.id);
+  removeFiles(note.files);
+}
+
+export const removeFiles = (files: FileRef[]) => {
+  for (const file of files) {
+    void Api.deleteFile(file.id).catch(() => {});
+    const url = fileUrls.get(file.id);
+    if (url) URL.revokeObjectURL(url);
+    fileUrls.delete(file.id);
+  }
+};
+
 // ---------- Password-locked notes ----------
 
 export type NoteKey = { salt: string; version?: 2; key: Uint8Array };
 const LOCK_AAD = 'note-lock:v1';
 export const matchesLock = (key: NoteKey | null, box: LockBox) => key?.salt === box.salt && key.version === box.v;
 export const readLocked = (box: LockBox, key: NoteKey) => openJSON<{ body: string }>(key.key, box.data, LOCK_AAD).body;
+
+export async function newLockKey(password: string): Promise<NoteKey> {
+  const salt = newSalt();
+  return { salt, version: 2, key: await derivePasswordKeyV2(password, salt, mk()) };
+}
 
 export async function openLocked(box: LockBox, password: string): Promise<NoteKey> {
   const key = box.v === 2 ? await derivePasswordKeyV2(password, box.salt, mk()) : await derivePasswordKeyV1(password, box.salt);

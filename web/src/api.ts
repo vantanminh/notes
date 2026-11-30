@@ -60,9 +60,11 @@ export const Api = {
   requestEditRelease: (id: string, holder: string) => json<{ requested: boolean }>('POST', `/sync/${id}/lease`, { action: 'request', holder }),
   releaseEdit: (id: string, holder: string) => json<{ ok: true }>('POST', `/sync/${id}/lease`, { action: 'release', holder }, { keepalive: true }),
 
-  startEmail: (email: string) => json<{ ok: true }>('POST', '/auth/email/start', { email }),
+  authConfig: () => json<{ turnstileSiteKey: string }>('GET', '/auth/config'),
+  startEmail: (email: string, turnstile: string) => json<{ ok: true }>('POST', '/auth/email/start', { email, turnstile }),
   verifyEmail: (email: string, code: string) => json<Session>('POST', '/auth/email/verify', { email, code }),
-  deviceStart: () => json<{ deviceCode: string; userCode: string; expiresAt: number; interval: number }>('POST', '/auth/device/start'),
+  deviceStart: (turnstile: string) =>
+    json<{ deviceCode: string; userCode: string; expiresAt: number; interval: number }>('POST', '/auth/device/start', { turnstile }),
   devicePoll: (deviceCode: string) =>
     json<{ status: 'pending' | 'expired' } | { status: 'approved'; token: string; email: string }>('POST', '/auth/device/poll', { deviceCode }),
   keyStatus: () => json<{ hasKey: true; salt: string; lockedUntil: number } | { hasKey: false }>('GET', '/keys'),
@@ -72,12 +74,13 @@ export const Api = {
   pushFolders: (known: FolderSnapshot, data: string) =>
     json<{ version: number }>('PUT', '/folders', { vault: known.vault, base: known.version, data }),
   pull: (since: number) => json<{ cursor: number; changes: Change[]; more: boolean; reset?: boolean }>('GET', `/sync?since=${since}`),
-  push: (changes: { id: string; base: number; data: string; holder: string }[]) =>
+  push: (changes: ({ id: string; base: number; holder: string } & ({ data: string } | { deleted: true }))[]) =>
     json<PushResult>('POST', '/sync', { changes }, { headers: { 'x-note-edit-leases': '1' } }),
   async uploadFile(id: string, data: Uint8Array<ArrayBuffer>) {
     const res = await request('PUT', `/files/${id}`, undefined, { body: data, headers: { 'content-type': 'application/octet-stream' } });
     if (!res.ok) throw new ApiError(res.status, (await res.json().catch(() => ({}))).error ?? 'file');
   },
+  deleteFile: (id: string) => json<{ ok: true }>('DELETE', `/files/${id}`),
   async file(id: string): Promise<Uint8Array> {
     const res = await request('GET', `/files/${id}`);
     if (!res.ok) throw new ApiError(res.status, 'file');
@@ -102,5 +105,6 @@ const messages: Record<string, string> = {
   too_many_attempts: 'Nhập sai quá nhiều lần hôm nay. Thử lại sau 24 giờ.',
   code_expired: 'Mã đã hết hạn. Hãy gửi lại mã mới.',
   wrong_pin: 'Mã bảo mật không đúng.',
+  captcha_failed: 'Không xác minh được bạn không phải bot. Thử lại nhé.',
 };
 export const errorMessage = (e: unknown) => (e instanceof FolderError && folderErrorMessages[e.code]) || (e instanceof ApiError && messages[e.code]) || 'Đã có lỗi xảy ra. Thử lại nhé.';
