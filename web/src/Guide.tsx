@@ -23,15 +23,11 @@ export function Guide() {
       <section id="linux" class="guide-section">
         <h2>1. Cài đặt app Linux</h2>
         <h3>Debian, Ubuntu và các bản dựa trên nền này</h3>
-        <pre><code>curl -L -o dymini-notes.deb https://notes.dymini.com/download/linux/deb
-sudo apt install ./dymini-notes.deb</code></pre>
+        <pre><code>{'curl -L -o dymini-notes.deb https://notes.dymini.com/download/linux/deb\nsudo apt install ./dymini-notes.deb'}</code></pre>
         <h3>Fedora, RHEL và các bản dùng rpm</h3>
-        <pre><code>curl -L -o dymini-notes.rpm https://notes.dymini.com/download/linux/rpm
-sudo dnf install ./dymini-notes.rpm</code></pre>
+        <pre><code>{'curl -L -o dymini-notes.rpm https://notes.dymini.com/download/linux/rpm\nsudo dnf install ./dymini-notes.rpm'}</code></pre>
         <h3>AppImage</h3>
-        <pre><code>curl -L -o Dymini-Notes.AppImage https://notes.dymini.com/download/linux/appimage
-chmod +x Dymini-Notes.AppImage
-./Dymini-Notes.AppImage</code></pre>
+        <pre><code>{'curl -L -o Dymini-Notes.AppImage https://notes.dymini.com/download/linux/appimage\nchmod +x Dymini-Notes.AppImage\n./Dymini-Notes.AppImage'}</code></pre>
         <p>Sau khi cài, mở <b>Dymini Notes</b> từ menu ứng dụng. Bản deb/rpm có thể hỏi quyền quản trị khi cập nhật vì package manager cần quyền ghi vào hệ thống.</p>
       </section>
 
