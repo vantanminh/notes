@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+  tsconfig: fileURLToPath(new URL('./tsconfig.json', import.meta.url)),
   clearScreen: false,
   resolve: {
     alias: {

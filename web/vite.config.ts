@@ -5,6 +5,7 @@ const api = 'http://127.0.0.1:8787';
 const apiPaths = ['/auth', '/keys', '/sync', '/folders', '/me', '/files', '/device', '/download'];
 
 export default defineConfig({
+  tsconfig: fileURLToPath(new URL('./tsconfig.json', import.meta.url)),
   resolve: {
     // Crypto format is shared with the iOS app; it is imported from there so both can never drift.
     alias: {
