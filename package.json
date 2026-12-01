@@ -1,0 +1,13 @@
+{
+  "name": "dymini-notes-monorepo",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Shared dependency anchor for source files imported across app, web and desktop packages.",
+  "dependencies": {
+    "@noble/ciphers": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "@scure/base": "^2.4.0",
+    "marked": "^18.3.0",
+    "node-html-markdown": "^2.0.0"
+  }
+}

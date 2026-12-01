@@ -5,7 +5,7 @@ Monorepo: `app/` (Expo SDK 58 iOS app, see `app/AGENTS.md` for Expo rules), `web
 ## Verify
 - Web: `cd web && npm run build` (typecheck + Vite build into `web/dist`, which the Worker serves).
 - Server: `cd server && npm run typecheck`; end-to-end: `npm run db:migrate:local && npm run dev` then `npm run e2e`.
-- Desktop: `cd desktop && npm run build`; full Rust/bundle build needs WebKitGTK system packages (use `.github/workflows/linux-release.yml` or an Ubuntu 22.04 container).
+- Desktop: `cd desktop && npm run build`; full Rust/bundle build needs WebKitGTK system packages (use `.github/workflows/linux-release.yml` or an Ubuntu 22.04 container). Run root `npm ci` first in a clean checkout: root `package.json` is only a small dependency anchor because `app/src/lib` is imported across package boundaries.
 - App: `cd app && npx tsc --noEmit && CI=1 npx expo lint && npx expo-doctor`; bundle check: `npx expo export --platform ios --output-dir /tmp/x`.
 - Markdown round-trip lives in `app/src/lib/markdown.ts` (HTML from TipTap <-> stored Markdown); keep it lossless.
 
