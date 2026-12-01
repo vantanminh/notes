@@ -34,7 +34,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: |
+            desktop/package-lock.json
+            web/package-lock.json
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -46,8 +48,9 @@ jobs:
           cache-on-failure: true
 
       - name: Install frontend dependencies
-        working-directory: desktop
-        run: npm ci
+        run: |
+          npm ci --prefix web
+          npm ci --prefix desktop
 
       - name: Typecheck desktop frontend
         working-directory: desktop

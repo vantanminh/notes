@@ -265,7 +265,7 @@ mod tests {
         // Generated with app/src/lib/crypto.ts (noble scrypt) for PIN 123456 and this zero salt.
         let derived = scrypt_bytes("123456", "AAAAAAAAAAAAAAAAAAAAAA", 14, 64).unwrap();
         assert_eq!(general_purpose::URL_SAFE_NO_PAD.encode(&derived[..32]), "5krbwR-dKRZf68cftWbulZCxFhNyXK2gTjJGibT3J_Y");
-        assert_eq!(hexish(&derived[32..40]), "6d5f86d5c939d253");
+        assert_eq!(hexish(&derived[32..48]), "6d5f86d5c939d2530bc21db632627079");
     }
 
     fn hexish(bytes: &[u8]) -> String {
