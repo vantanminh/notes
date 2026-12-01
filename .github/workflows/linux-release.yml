@@ -1,0 +1,75 @@
+name: Linux Release
+
+# Manual runs create/update the linux-v<version> GitHub release. Pushing a linux-v* tag is also supported;
+# tags created by tauri-action itself use GITHUB_TOKEN and therefore do not recursively trigger workflows.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['linux-v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-release
+  cancel-in-progress: false
+
+jobs:
+  build-release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
+            libssl-dev patchelf xdg-utils libfuse2 rpm file
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@63fed3e2fecf6f7b51dc6f043341b79ef82a9ae7 # v2.9.3
+        with:
+          workspaces: './desktop/src-tauri -> target'
+          cache-on-failure: true
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Typecheck desktop frontend
+        working-directory: desktop
+        run: npm run typecheck
+
+      - name: Build and release Linux packages
+        uses: tauri-apps/tauri-action@944946e3e4cac6603d1fe8f514171e9ecd3c78aa # v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        with:
+          projectPath: desktop
+          tagName: linux-v__VERSION__
+          releaseName: 'Dymini Notes Linux v__VERSION__'
+          releaseBody: |
+            ## Dymini Notes for Linux
+
+            - `.deb` cho Debian, Ubuntu và các bản phối liên quan
+            - `.rpm` cho Fedora, RHEL và các bản phối liên quan
+            - `.AppImage` cho các bản phối khác
+
+            Ứng dụng tự kiểm tra bản mới, xác minh chữ ký cập nhật và cài đặt đúng định dạng gói.
+          releaseDraft: false
+          prerelease: false
+          args: --bundles deb,rpm,appimage

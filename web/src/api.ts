@@ -12,15 +12,33 @@ export class ApiError extends Error {
 
 const TOKEN_KEY = 'notes.session';
 export type Session = { token: string; email: string };
+export type SessionStore = { load: () => Session | null; save: (session: Session | null) => void };
+type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
-export const loadSession = (): Session | null => {
-  try {
-    return JSON.parse(localStorage.getItem(TOKEN_KEY) ?? 'null');
-  } catch {
-    return null;
-  }
+const browserSessionStore: SessionStore = {
+  load: () => {
+    try {
+      return JSON.parse(localStorage.getItem(TOKEN_KEY) ?? 'null');
+    } catch {
+      return null;
+    }
+  },
+  save: (session) => (session ? localStorage.setItem(TOKEN_KEY, JSON.stringify(session)) : localStorage.removeItem(TOKEN_KEY)),
 };
-export const saveSession = (s: Session | null) => (s ? localStorage.setItem(TOKEN_KEY, JSON.stringify(s)) : localStorage.removeItem(TOKEN_KEY));
+
+let sessionStore = browserSessionStore;
+let apiBase = '';
+let fetcher: FetchLike = (url, init) => fetch(url, init);
+
+/** Native shells configure their own transport and credential store before rendering. */
+export function configureApi(options: { baseUrl?: string; fetcher?: FetchLike; sessionStore?: SessionStore }) {
+  apiBase = options.baseUrl?.replace(/\/$/, '') ?? '';
+  if (options.fetcher) fetcher = options.fetcher;
+  if (options.sessionStore) sessionStore = options.sessionStore;
+}
+
+export const loadSession = (): Session | null => sessionStore.load();
+export const saveSession = (s: Session | null) => sessionStore.save(s);
 
 let onUnauthorized: () => void = () => {};
 export const setUnauthorizedHandler = (fn: () => void) => (onUnauthorized = fn);
@@ -29,7 +47,7 @@ async function request(method: string, path: string, body?: unknown, options?: R
   const token = loadSession()?.token;
   let res: Response;
   try {
-    res = await fetch(path, {
+    res = await fetcher(apiBase + path, {
       ...options,
       method,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...options?.headers },
@@ -67,7 +85,8 @@ export const Api = {
     json<{ deviceCode: string; userCode: string; expiresAt: number; interval: number }>('POST', '/auth/device/start', { turnstile }),
   devicePoll: (deviceCode: string) =>
     json<{ status: 'pending' | 'expired' } | { status: 'approved'; token: string; email: string }>('POST', '/auth/device/poll', { deviceCode }),
-  keyStatus: () => json<{ hasKey: true; salt: string; lockedUntil: number } | { hasKey: false }>('GET', '/keys'),
+  keyStatus: () => json<{ hasKey: true; salt: string; lockedUntil: number } | { hasKey: false; serverShare: string }>('GET', '/keys'),
+  setupKey: (b: { salt: string; authKey: string; wrappedKey: string }) => json<{ ok: true }>('POST', '/keys/setup', b),
   unlockKey: (authKey: string) => json<{ wrappedKey: string; serverShare: string }>('POST', '/keys/unlock', { authKey }),
   pullFolders: (known?: FolderSnapshot) =>
     json<FolderReply>('GET', known ? `/folders?since=${known.version}&vault=${encodeURIComponent(known.vault)}` : '/folders'),

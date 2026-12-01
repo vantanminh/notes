@@ -1,0 +1,35 @@
+[package]
+name = "dymini-notes"
+version = "1.6.0"
+description = "Encrypted notes for Linux"
+edition = "2021"
+rust-version = "1.88"
+license = "MIT"
+
+[lib]
+name = "dymini_notes_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "dymini-notes"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+[dependencies]
+base64 = "=0.22.1"
+chacha20poly1305 = "=0.11.0"
+hkdf = "=0.13.0"
+keyring = { version = "=4.2.0", default-features = true }
+rand = "=0.9.5"
+scrypt = "=0.12.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.11.1"
+tauri = { version = "=2.12.7", features = [] }
+tauri-plugin-dialog = "=2.8.4"
+tauri-plugin-http = "=2.9.0"
+tauri-plugin-opener = "=2.7.3"
+tauri-plugin-process = "=2.4.0"
+tauri-plugin-updater = "=2.14.1"

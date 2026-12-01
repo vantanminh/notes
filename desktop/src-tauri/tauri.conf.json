@@ -1,0 +1,53 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Dymini Notes",
+  "version": "1.6.0",
+  "identifier": "com.dymini.notes",
+  "mainBinaryName": "dymini-notes",
+  "build": {
+    "beforeBuildCommand": "npm run build",
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Dymini Notes",
+        "width": 1180,
+        "height": 760,
+        "minWidth": 760,
+        "minHeight": 520,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "rpm", "appimage"],
+    "createUpdaterArtifacts": true,
+    "category": "Utility",
+    "shortDescription": "Encrypted notes",
+    "longDescription": "Dymini Notes is a fast end-to-end encrypted notes app with folders, attachments and automatic updates.",
+    "homepage": "https://notes.dymini.com",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/512x512.png"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc2QkQ0MDg5QzcwQ0ZFQjcKUldTMy9nekhpVUM5ZGlaeXBuQXdXZXdFVFdtdmFWdnk5VWdjM0ljamhrTjcxZGo3TVRGcTNoanoK",
+      "endpoints": [
+        "https://github.com/vantanminh/notes/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

@@ -4,9 +4,19 @@
 
 ```
 app/      Expo (SDK 58, expo-router, TenTap editor, expo-sqlite)
-web/      Trình chỉnh sửa ghi chú trên web (Preact + Vite), phục vụ bằng Workers Static Assets
+web/      Landing page, hướng dẫn và trình chỉnh sửa web (Preact + Vite), phục vụ bằng Workers Static Assets
+desktop/  Ứng dụng Linux Rust/Tauri (.deb, .rpm, AppImage) dùng lại UI web và tự cập nhật qua GitHub Releases
 server/   Cloudflare Worker (Hono) + D1 (ghi chú) + R2 (ảnh/tệp) + Email Sending
 ```
+
+
+## Linux
+
+- Tải `.deb`, `.rpm` hoặc AppImage từ trang chủ/GitHub Releases. App Linux dùng Rust/Tauri, chia sẻ editor và định dạng mã hoá với web/iOS.
+- Session được lưu trong Secret Service/keyring của Linux khi có sẵn; khoá chính chỉ nằm trong bộ nhớ và cần mã bảo mật sau khi mở lại app.
+- Các phép dẫn xuất khoá và mã hoá tệp lớn chạy trong Rust native; networking đi qua backend Rust của Tauri nên không chịu CORS/Origin của webview.
+- Ứng dụng tự kiểm tra GitHub Releases, xác minh chữ ký minisign của gói cập nhật, sau đó cài đặt đúng định dạng deb/rpm/AppImage và khởi động lại.
+- Build phát hành chạy bằng `.github/workflows/linux-release.yml` trên Ubuntu 22.04. Secret GitHub cần có: `TAURI_SIGNING_PRIVATE_KEY` (khoá riêng minisign); khoá công khai nằm trong `desktop/src-tauri/tauri.conf.json`.
 
 ## Web
 

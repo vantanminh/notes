@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "types": ["vite/client"],
+    "paths": { "@shared/crypto": ["../app/src/lib/crypto.ts"], "@shared/folders": ["../app/src/lib/folderStore.ts"], "@shared/markdown": ["../app/src/lib/markdown.ts"] }
+  },
+  "include": ["src", "../web/src", "../app/src/lib/crypto.ts", "../app/src/lib/folderStore.ts", "../app/src/lib/markdown.ts"]
+}

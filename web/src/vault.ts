@@ -1,7 +1,19 @@
-import { derivePasswordKeyV1, derivePasswordKeyV2, derivePin, newSalt, open, openJSON, seal, sealJSON, unwrapMasterKey } from '@shared/crypto';
+import {
+  createKeyBundle as jsCreateKeyBundle,
+  derivePasswordKeyV1 as jsDerivePasswordKeyV1,
+  derivePasswordKeyV2 as jsDerivePasswordKeyV2,
+  derivePin as jsDerivePin,
+  newSalt,
+  open as jsOpen,
+  openJSON,
+  seal as jsSeal,
+  sealJSON,
+  unwrapMasterKey as jsUnwrapMasterKey,
+} from '@shared/crypto';
 import { createFolderStore } from '@shared/folders';
 import { summarize } from './render';
 import { Api, ApiError, type Change } from './api';
+import { nativeCrypto } from './platform';
 
 export type FileRef = { id: string; name: string; size: number; mime: string; kind: 'image' | 'file' };
 export type LockBox = { salt: string; data: string; title: string; v?: 2 };
@@ -24,10 +36,39 @@ export const folders = createFolderStore({
 
 export const isUnlocked = () => !!masterKey;
 
+const derivePin = (pin: string, salt: string) => nativeCrypto().derivePin?.(pin, salt) ?? jsDerivePin(pin, salt);
+const derivePasswordKeyV1 = (password: string, salt: string) =>
+  nativeCrypto().derivePasswordKeyV1?.(password, salt) ?? jsDerivePasswordKeyV1(password, salt);
+const derivePasswordKeyV2 = (password: string, salt: string, key: Uint8Array) =>
+  nativeCrypto().derivePasswordKeyV2?.(password, salt, key) ?? jsDerivePasswordKeyV2(password, salt, key);
+const createKeyBundle = (pin: string, serverShare: string) =>
+  nativeCrypto().createKeyBundle?.(pin, serverShare) ?? jsCreateKeyBundle(pin, serverShare);
+
+async function unwrapMasterKeyEither(pinKey: Uint8Array, serverShare: string, salt: string, wrappedKey: string) {
+  return nativeCrypto().unwrapMasterKey?.(pinKey, serverShare, salt, wrappedKey) ?? jsUnwrapMasterKey(pinKey, serverShare, salt, wrappedKey);
+}
+
+async function sealBytes(key: Uint8Array, plaintext: Uint8Array, aad: string) {
+  return nativeCrypto().sealBytes?.(key, plaintext, aad) ?? jsSeal(key, plaintext, aad);
+}
+
+async function openBytes(key: Uint8Array, sealed: Uint8Array, aad: string) {
+  return nativeCrypto().openBytes?.(key, sealed, aad) ?? jsOpen(key, sealed, aad);
+}
+
 export async function unlockVault(pin: string, salt: string) {
   const { authKey, pinKey } = await derivePin(pin, salt);
   const { wrappedKey, serverShare } = await Api.unlockKey(authKey);
-  masterKey = unwrapMasterKey(pinKey, serverShare, salt, wrappedKey);
+  masterKey = await unwrapMasterKeyEither(pinKey, serverShare, salt, wrappedKey);
+}
+
+/** Creates the account encryption key on desktop, using the same escrow format as iOS. */
+export async function setupVault(pin: string) {
+  const status = await Api.keyStatus();
+  if (status.hasKey) throw new ApiError(409, 'key_exists');
+  const bundle = await createKeyBundle(pin, status.serverShare);
+  await Api.setupKey({ salt: bundle.salt, authKey: bundle.authKey, wrappedKey: bundle.wrappedKey });
+  masterKey = bundle.masterKey;
 }
 
 export function lockVault() {
@@ -165,7 +206,7 @@ export function withEditedBody(note: Note, body: string, key: NoteKey | null): N
 export async function attach(file: File, kind: FileRef['kind']): Promise<FileRef> {
   if (file.size > 50 * 1024 * 1024 - 64) throw new ApiError(413, 'file_too_large');
   const ref = { id: newId(), name: file.name, size: file.size, mime: file.type || 'application/octet-stream', kind };
-  const encrypted = seal(mk(), new Uint8Array(await file.arrayBuffer()), `file:${ref.id}`);
+  const encrypted = await sealBytes(mk(), new Uint8Array(await file.arrayBuffer()), `file:${ref.id}`);
   await Api.uploadFile(ref.id, encrypted as Uint8Array<ArrayBuffer>);
   fileUrls.set(ref.id, URL.createObjectURL(file));
   return ref;
@@ -175,10 +216,14 @@ export async function attach(file: File, kind: FileRef['kind']): Promise<FileRef
 
 const fileUrls = new Map<string, string>();
 
+export async function fileBytes(ref: Pick<FileRef, 'id'>) {
+  return openBytes(mk(), await Api.file(ref.id), `file:${ref.id}`);
+}
+
 export async function fileUrl(ref: Pick<FileRef, 'id' | 'mime'>) {
   const cached = fileUrls.get(ref.id);
   if (cached) return cached;
-  const plain = open(mk(), await Api.file(ref.id), `file:${ref.id}`);
+  const plain = await fileBytes(ref);
   const url = URL.createObjectURL(new Blob([plain as Uint8Array<ArrayBuffer>], { type: ref.mime }));
   fileUrls.set(ref.id, url);
   return url;

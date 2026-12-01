@@ -2,7 +2,8 @@ import { useEffect, useState } from 'preact/hooks';
 import { Api, ApiError, errorMessage } from './api';
 import { CodeBoxes } from './CodeBoxes';
 import { Icon } from './icons';
-import { unlockVault } from './vault';
+import { isNativeClient } from './platform';
+import { setupVault, unlockVault } from './vault';
 
 const fmt = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
@@ -13,6 +14,8 @@ export function Pin({ email, onUnlocked, onSignOut }: { email: string; onUnlocke
   const [salt, setSalt] = useState<string | null>(null);
   const [noKey, setNoKey] = useState(false);
   const [pin, setPin] = useState('');
+  const [firstPin, setFirstPin] = useState('');
+  const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [lockedUntil, setLockedUntil] = useState(0);
@@ -60,18 +63,59 @@ export function Pin({ email, onUnlocked, onSignOut }: { email: string; onUnlocke
     }
   };
 
+  const create = async (v: string) => {
+    setPin(v);
+    if (v.length < 6 || busy) return;
+    if (!creating) {
+      setFirstPin(v);
+      setCreating(true);
+      setPin('');
+      setError('');
+      return;
+    }
+    if (v !== firstPin) {
+      setError('Hai mã không giống nhau. Hãy nhập lại từ đầu.');
+      setFirstPin('');
+      setCreating(false);
+      setPin('');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await setupVault(v);
+      onUnlocked();
+    } catch (e) {
+      setError(errorMessage(e));
+      setFirstPin('');
+      setCreating(false);
+      setPin('');
+      setBusy(false);
+    }
+  };
+
+  const canCreate = noKey && isNativeClient();
   return (
     <main class="center">
       <div class="card">
         <div class="logo">
           <Icon name="lock" size={26} />
         </div>
-        <h1>Nhập mã bảo mật</h1>
-        {noKey ? (
+        <h1>{canCreate ? 'Tạo mã bảo mật' : 'Nhập mã bảo mật'}</h1>
+        {noKey && !canCreate ? (
           <p class="muted">Tài khoản chưa tạo mã bảo mật. Hãy mở app Notes trên iPhone để thiết lập trước.</p>
+        ) : canCreate ? (
+          <>
+            <p class="muted">
+              {creating ? 'Nhập lại mã 6 số để xác nhận.' : 'Tạo mã 6 số để mã hoá khoá ghi chú của tài khoản. Mã này sẽ cần thiết khi mở Notes trên thiết bị khác.'}
+            </p>
+            <CodeBoxes value={pin} onChange={create} secure disabled={busy} />
+            {busy && <p class="muted small">Đang tạo khoá mã hoá…</p>}
+            {error && <p class="error">{error}</p>}
+          </>
         ) : (
           <>
-            <p class="muted">Nhập mã 6 số bạn đã tạo trong app để giải mã ghi chú. Mã chỉ dùng trong trình duyệt này và không được lưu lại.</p>
+            <p class="muted">Nhập mã 6 số bạn đã tạo trong app để giải mã ghi chú. Mã chỉ dùng trong phiên này và không được lưu lại.</p>
             <CodeBoxes value={pin} onChange={submit} secure disabled={busy || locked || !salt} />
             {busy && <p class="muted small">Đang giải mã…</p>}
             {locked && <p class="error">Nhập sai quá nhiều lần. Thử lại sau {fmt(lockedUntil - now)}</p>}

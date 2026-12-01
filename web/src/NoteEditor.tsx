@@ -9,7 +9,8 @@ import { htmlToMd, mdToHtml } from '@shared/markdown';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { errorMessage } from './api';
 import { Icon, type IconName } from './icons';
-import { attach, fileUrl, type FileRef } from './vault';
+import { openExternal, saveFile } from './platform';
+import { attach, fileBytes, fileUrl, type FileRef } from './vault';
 
 const IMAGE_TYPES = /^(image\/(jpeg|png|gif|webp|avif|heic|heif))$/i;
 const attachmentSource = (id: string) => `data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7#${id}`;
@@ -111,7 +112,7 @@ export function NoteEditor({ content, files, editable, onChange, onAttach, onRem
             const link = target.closest('a');
             if (link && (!editableRef.current || event.metaKey || event.ctrlKey)) {
               const href = safeHref(link.getAttribute('href') ?? '');
-              if (href) window.open(href, '_blank', 'noopener,noreferrer');
+              if (href) openExternal(href);
               event.preventDefault();
               return true;
             }
@@ -257,10 +258,7 @@ function FileChip({ file, onRemove }: { file: FileRef; onRemove?: () => void }) 
     setBusy(true);
     setFailed(false);
     try {
-      const a = document.createElement('a');
-      a.href = await fileUrl(file);
-      a.download = file.name;
-      a.click();
+      await saveFile(file.name, await fileBytes(file), file.mime);
     } catch {
       setFailed(true);
     } finally {

@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { Api, errorMessage, type Session } from './api';
 import { CodeBoxes } from './CodeBoxes';
 import { Turnstile } from './Turnstile';
+import { isNativeClient } from './platform';
 
 const CHALLENGE_FAILED = 'Không tải được bước xác minh chống spam. Tải lại trang hoặc tắt trình chặn quảng cáo rồi thử lại.';
+const NATIVE_TOKEN = 'native-client';
 
 export function Login({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [mode, setMode] = useState<'phone' | 'email'>('phone');
@@ -33,7 +35,7 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
   const [needCode, setNeedCode] = useState(true);
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(isNativeClient() ? NATIVE_TOKEN : null);
   const [resetKey, setResetKey] = useState(0);
   const mounted = useRef(true);
   useEffect(() => () => void (mounted.current = false), []);
@@ -71,7 +73,7 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
     };
   }, [code]);
 
-  const challenge = <Turnstile action="device-login" resetKey={resetKey} onToken={setToken} onError={() => setError(CHALLENGE_FAILED)} />;
+  const challenge = isNativeClient() ? null : <Turnstile action="device-login" resetKey={resetKey} onToken={setToken} onError={() => setError(CHALLENGE_FAILED)} />;
   if (error)
     return (
       <div class="stack">
@@ -107,7 +109,7 @@ function EmailLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>(isNativeClient() ? NATIVE_TOKEN : null);
   const [resetKey, setResetKey] = useState(0);
 
   const send = async (e?: Event) => {
@@ -154,7 +156,7 @@ function EmailLogin({ onSignedIn }: { onSignedIn: (s: Session) => void }) {
   return (
     <form class="stack" onSubmit={send}>
       <input class="input" type="email" placeholder="email@example.com" autoComplete="email" value={email} onInput={(e) => setEmail((e.target as HTMLInputElement).value)} required />
-      <Turnstile action="email-login" resetKey={resetKey} onToken={setToken} onError={() => setError(CHALLENGE_FAILED)} />
+      {!isNativeClient() && <Turnstile action="email-login" resetKey={resetKey} onToken={setToken} onError={() => setError(CHALLENGE_FAILED)} />}
       <button class="btn" disabled={busy || !token || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())}>
         {busy ? 'Đang gửi…' : token ? 'Gửi mã' : 'Đang xác minh…'}
       </button>

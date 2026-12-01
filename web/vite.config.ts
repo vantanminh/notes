@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 const api = 'http://127.0.0.1:8787';
-const apiPaths = ['/auth', '/keys', '/sync', '/folders', '/me', '/files', '/device'];
+const apiPaths = ['/auth', '/keys', '/sync', '/folders', '/me', '/files', '/device', '/download'];
 
 export default defineConfig({
   resolve: {
