@@ -85,8 +85,13 @@ async function rateLimit(c: Ctx, key: string, limiter: RateLimit = c.env.AUTH_LI
   if (!success) fail(429, 'rate_limited');
 }
 
-// Browsers always send Origin on POST; the iOS app doesn't, so only web sign-in is challenged.
-const fromBrowser = (c: Ctx) => !!c.req.header('origin');
+// Browsers always send Origin on POST; native apps don't. Tauri's Rust HTTP backend annotates
+// requests with the local webview origin, so treat those trusted loopback app origins as native too.
+const NATIVE_ORIGINS = new Set(['tauri://localhost', 'http://tauri.localhost', 'https://tauri.localhost']);
+const fromBrowser = (c: Ctx) => {
+  const origin = c.req.header('origin');
+  return !!origin && !NATIVE_ORIGINS.has(origin);
+};
 
 /** Server-side Turnstile check. Fails closed on any network, config or validation problem. */
 async function requireTurnstile(c: Ctx, token: unknown, expectedAction: string) {

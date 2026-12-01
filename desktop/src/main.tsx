@@ -45,7 +45,14 @@ let currentSession = storedSession ?? localSession();
 
 configureApi({
   baseUrl: API_URL,
-  fetcher: (url, init) => nativeFetch(url, init),
+  fetcher: (url, init) => {
+    // The HTTP plugin otherwise annotates Rust requests with the webview Origin. Passing an
+    // explicitly empty Origin (enabled by the unsafe-headers Rust feature) makes it omit the
+    // header, matching the iOS/native networking behaviour.
+    const headers = new Headers(init?.headers);
+    headers.set('Origin', '');
+    return nativeFetch(url, { ...init, headers });
+  },
   sessionStore: {
     load: () => currentSession,
     save: (session) => {
