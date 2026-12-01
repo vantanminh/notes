@@ -78,3 +78,18 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: --bundles deb,rpm,appimage
+      - name: Upload stable download aliases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tag="linux-v$(jq -r .version desktop/src-tauri/tauri.conf.json)"
+          debs=(desktop/src-tauri/target/release/bundle/deb/*.deb)
+          rpms=(desktop/src-tauri/target/release/bundle/rpm/*.rpm)
+          appimages=(desktop/src-tauri/target/release/bundle/appimage/*.AppImage)
+          [[ ${#debs[@]} -eq 1 && ${#rpms[@]} -eq 1 && ${#appimages[@]} -eq 1 ]]
+          cp "${debs[0]}" "$RUNNER_TEMP/dymini-notes-linux-amd64.deb"
+          cp "${rpms[0]}" "$RUNNER_TEMP/dymini-notes-linux-amd64.rpm"
+          cp "${appimages[0]}" "$RUNNER_TEMP/dymini-notes-linux-amd64.AppImage"
+          gh release upload "$tag"             "$RUNNER_TEMP/dymini-notes-linux-amd64.deb"             "$RUNNER_TEMP/dymini-notes-linux-amd64.rpm"             "$RUNNER_TEMP/dymini-notes-linux-amd64.AppImage"             --clobber

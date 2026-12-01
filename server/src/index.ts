@@ -113,43 +113,13 @@ async function requireTurnstile(c: Ctx, token: unknown, expectedAction: string) 
 
 const app = new Hono<AppEnv>();
 
-// Public, unauthenticated download redirects used by the landing page. The Worker picks the
-// newest linux-v* GitHub release so these URLs stay stable even though artifact names contain versions.
-type GithubRelease = { tag_name?: string; draft?: boolean; assets?: { name?: string; browser_download_url?: string }[] };
-async function linuxRelease() {
-  const res = await fetch('https://api.github.com/repos/vantanminh/notes/releases?per_page=10', {
-    headers: { accept: 'application/vnd.github+json', 'user-agent': 'notes-download-redirect' },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`github ${res.status}`);
-  const releases = await res.json<GithubRelease[]>();
-  return releases.find((release) => !release.draft && release.tag_name?.startsWith('linux-v'));
-}
-async function downloadLinux(c: Ctx, extension: string) {
-  try {
-    const release = await linuxRelease();
-    const asset = release?.assets?.find((item) => item.name?.toLowerCase().endsWith(extension));
-    if (!asset?.browser_download_url) return c.text('Linux package not found', 404);
-    return c.redirect(asset.browser_download_url, 302);
-  } catch (error) {
-    console.error(JSON.stringify({ msg: 'download_lookup_failed', error: String(error) }));
-    return c.text('Download is temporarily unavailable', 502);
-  }
-}
-app.get('/download/linux/deb', (c) => downloadLinux(c, '.deb'));
-app.get('/download/linux/rpm', (c) => downloadLinux(c, '.rpm'));
-app.get('/download/linux/appimage', (c) => downloadLinux(c, '.appimage'));
-app.get('/download/linux/latest.json', async (c) => {
-  try {
-    const release = await linuxRelease();
-    const asset = release?.assets?.find((item) => item.name === 'latest.json');
-    if (!asset?.browser_download_url) return c.text('Updater manifest not found', 404);
-    return c.redirect(asset.browser_download_url, 302);
-  } catch (error) {
-    console.error(JSON.stringify({ msg: 'download_lookup_failed', error: String(error) }));
-    return c.text('Download is temporarily unavailable', 502);
-  }
-});
+// Public, unauthenticated download redirects used by the landing page and updater. Release assets
+// are also uploaded under fixed names so these links do not depend on the rate-limited GitHub API.
+const LINUX_RELEASE = 'https://github.com/vantanminh/notes/releases/latest/download';
+app.get('/download/linux/deb', (c) => c.redirect(`${LINUX_RELEASE}/dymini-notes-linux-amd64.deb`, 302));
+app.get('/download/linux/rpm', (c) => c.redirect(`${LINUX_RELEASE}/dymini-notes-linux-amd64.rpm`, 302));
+app.get('/download/linux/appimage', (c) => c.redirect(`${LINUX_RELEASE}/dymini-notes-linux-amd64.AppImage`, 302));
+app.get('/download/linux/latest.json', (c) => c.redirect(`${LINUX_RELEASE}/latest.json`, 302));
 
 app.onError((err, c) => {
   if (err instanceof HTTPException) return err.getResponse();
