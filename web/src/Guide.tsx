@@ -78,6 +78,9 @@ export function Guide() {
           <li>Gói cập nhật được tải từ GitHub Releases và xác minh chữ ký trước khi cài. Với deb/rpm, hệ thống có thể hỏi mật khẩu quản trị.</li>
           <li>Ứng dụng tự mở lại sau khi cập nhật.</li>
         </ol>
+        <p><b>Trên Fedora 45:</b> nếu bạn đang dùng bản 1.6.0 hoặc 1.6.1 và cập nhật tự động báo lỗi "Failed to install package", hãy cập nhật thủ công một lần (do updater nằm trong bản cũ không tự vá được):</p>
+        <pre><code>{'curl -L -o dymini-notes.rpm https://notes.dymini.com/download/linux/rpm\nsudo rpm -U --nosignature ./dymini-notes.rpm'}</code></pre>
+        <p>Fedora 45 bắt buộc chữ ký OpenPGP nội bộ của gói rpm, trong khi gói đã được xác minh bằng chữ ký riêng của ứng dụng trước khi cài. Từ bản 1.6.2 trở đi, cập nhật tự động xử lý việc này cho bạn.</p>
       </section>
 
       <section class="guide-section">
